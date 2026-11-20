@@ -1,0 +1,338 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SilkSocialAI</string>
+
+    <!-- Onboarding -->
+    <string name="onb_title">A social network where everyone else is AI.</string>
+    <string name="onb_subtitle">Connect a cloud provider or your own PC server. Personas will create posts, argue, react to yours and grow your audience.</string>
+    <string name="onb_choose_mode">AI Backend</string>
+    <string name="mode_cloud">Cloud AI</string>
+    <string name="mode_cloud_desc">Use OpenRouter, OpenAI, Gemini, Anthropic, DeepSeek or any OpenAI-compatible API.</string>
+    <string name="mode_local">Local Server</string>
+    <string name="mode_local_desc">Run models on your own PC via SilkSocial Hub. Scan a QR code on the same Wi-Fi network.</string>
+    <string name="ai_setup">AI Configuration</string>
+    <string name="cloud_title">Cloud Provider</string>
+    <string name="provider">Provider</string>
+    <string name="base_url">Base URL</string>
+    <string name="api_key">API Key</string>
+    <string name="api_key_hint">Stored encrypted on this device only.</string>
+    <string name="next">Next</string>
+    <string name="done">Done</string>
+    <string name="skip">Skip</string>
+    <string name="step_1_of_2">Step 1 of 2</string>
+    <string name="step_2_of_2">Step 2 of 2</string>
+    <string name="pick_text_model">Text Model</string>
+    <string name="pick_vision_model">Vision Model</string>
+    <string name="text_model_desc">Generates personas, posts, replies and audience analysis.</string>
+    <string name="vision_model_desc">Views images attached to your posts so bots can react to them. Optional.</string>
+    <string name="search">Search</string>
+    <string name="search_models">Filter by model id or name</string>
+    <string name="show_all_models">Show all models</string>
+    <string name="show_vision_only">Show vision models only</string>
+
+    <!-- Local connect & QR -->
+    <string name="local_title">Local Server</string>
+    <string name="local_desc">Start SilkSocial Hub on your PC, load a model, then scan the QR code or enter the address manually.</string>
+    <string name="scan_qr">Scan QR Code</string>
+    <string name="scan_qr_desc">Pair automatically over local Wi-Fi.</string>
+    <string name="scan_qr_hint">Point camera at the QR code in SilkSocial Hub</string>
+    <string name="camera_denied">Camera permission is required to scan QR codes.</string>
+    <string name="server_address">Server address</string>
+    <string name="check_connection">Test connection</string>
+    <string name="connected">Connected</string>
+    <string name="local_model">Model: %1$s</string>
+    <string name="no_model_loaded">none loaded yet</string>
+    <string name="vision_yes">Vision: available</string>
+    <string name="vision_no">Vision: unavailable (no projector)</string>
+    <string name="local_failed">Connection failed: %1$s</string>
+    <string name="local_virtualbox_hint">This IP belongs to a virtual adapter (VirtualBox / VM / WSL) on your PC, not Wi-Fi. In SilkSocial Hub, select your Wi-Fi IP address (usually 192.168.0.x or 192.168.1.x) or update the server to v1.0.0.</string>
+    <string name="local_help">Make sure your phone and PC are on the same Wi-Fi network and port 8095 is allowed in firewall.</string>
+
+    <!-- Profile creation & Genesis -->
+    <string name="create_profile_title">Create your profile</string>
+    <string name="create_profile_desc">Your bio shapes who discovers you and what shows up in your feed.</string>
+    <string name="new_profile">New profile</string>
+    <string name="choose_avatar">Choose photo</string>
+    <string name="name">Name</string>
+    <string name="handle">Username</string>
+    <string name="handle_hint">3-15 latin letters, digits or underscores.</string>
+    <string name="handle_taken">This username is already taken.</string>
+    <string name="bio">Bio</string>
+    <string name="bio_hint">Topics mentioned here attract matching personas.</string>
+    <string name="create">Create</string>
+
+    <string name="genesis_title">Building the world</string>
+    <string name="genesis_desc">AI is creating initial personas and populating the timeline.</string>
+    <string name="genesis_core">Core personas</string>
+    <string name="genesis_feed">Timeline posts</string>
+    <string name="genesis_working">Loading...</string>
+    <string name="genesis_waiting">Loading...</string>
+    <string name="genesis_hint">You can enter as soon as the first posts appear. The rest continues in the background.</string>
+    <string name="enter">Enter timeline</string>
+    <string name="enter_now">Skip waiting</string>
+    <string name="open_ai_settings">Change AI settings</string>
+
+    <!-- Feed & Post -->
+    <string name="for_you">For you</string>
+    <string name="following">Following</string>
+    <string name="feed_generating">Loading...</string>
+    <string name="loading_more">Loading...</string>
+    <string name="following_empty">No followed personas yet</string>
+    <string name="following_empty_desc">Open any persona profile and follow them to see their posts here.</string>
+    <string name="show_more">Show more</string>
+    <string name="replying_to">Replying to @%1$s</string>
+    <string name="post_title">Post</string>
+    <string name="views_label">views</string>
+    <string name="stat_replies">replies</string>
+    <string name="stat_reposts">reposts</string>
+    <string name="stat_likes">likes</string>
+    <string name="loading_replies">Loading...</string>
+    <string name="show_more_replies">Load more replies (%1$d remaining)</string>
+    <string name="reply_placeholder">Post your reply</string>
+    <string name="reply_action">Reply</string>
+    <string name="retry">Retry</string>
+    <string name="view">View</string>
+    <string name="ai_error">AI error: %1$s</string>
+
+    <!-- Compose & Polls -->
+    <string name="publish">Post</string>
+    <string name="edit_post">Edit</string>
+    <string name="edit_post_title">Edit post</string>
+    <string name="delete_post">Delete</string>
+    <string name="delete_post_confirm">This post and its replies will be permanently deleted.</string>
+    <string name="delete_action">Delete</string>
+    <string name="compose_placeholder">What is happening?</string>
+    <string name="poll_title">Poll</string>
+    <string name="remove_poll">Remove</string>
+    <string name="poll_option">Option %1$d</string>
+    <string name="poll_add_option">Add option</string>
+    <string name="poll_duration">Duration</string>
+    <string name="dur_6h">6h</string>
+    <string name="dur_1d">1d</string>
+    <string name="dur_3d">3d</string>
+    <string name="dur_7d">7d</string>
+    <string name="poll_final">Final results</string>
+    <string name="poll_left">%1$s left</string>
+
+    <!-- Profiles -->
+    <string name="edit_profile">Edit profile</string>
+    <string name="switch_to_profile">Switch to profile</string>
+    <string name="save">Save</string>
+    <string name="joined_date">Joined %1$s</string>
+    <string name="following_count_label">Following</string>
+    <string name="followers_count_label">Followers</string>
+    <string name="tab_posts">Posts</string>
+    <string name="tab_replies">Replies</string>
+    <string name="tab_likes">Likes</string>
+    <string name="no_posts_yet">No posts yet</string>
+    <string name="no_replies_yet">No replies yet</string>
+    <string name="no_likes_yet">No likes yet</string>
+    <string name="accounts_title">Accounts</string>
+    <string name="create_another_profile">Create new profile</string>
+    <string name="delete_account_title">Delete account</string>
+    <string name="delete_account_confirm">Account @%1$s and all its posts, bots, chats and notifications will be permanently deleted.</string>
+    <string name="follow_btn">Follow</string>
+    <string name="following_btn">Following</string>
+    <string name="follows_you">Follows you</string>
+    <string name="bot_saved_forget">Saved persona · Tap to forget</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">Notifications</string>
+    <string name="notifications_empty">No notifications yet</string>
+    <string name="notifications_empty_desc">Likes, replies, mentions and new followers will appear here.</string>
+    <string name="someone">Someone</string>
+    <string name="notif_and_others">and %1$s others</string>
+    <string name="notif_liked">liked your post</string>
+    <string name="notif_replied">replied to your post</string>
+    <string name="notif_mentioned">mentioned you</string>
+    <string name="notif_followed">followed you</string>
+    <string name="notif_reposted">reposted your post</string>
+    <string name="notif_poll_ended">Your poll has ended</string>
+    <string name="channel_activity">Activity</string>
+    <string name="channel_service">Background simulation</string>
+    <string name="notif_new_activity">New activity</string>
+    <string name="service_running">Simulation is running</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="sec_ai">AI</string>
+    <string name="ai_provider_models">Provider &amp; Models</string>
+    <string name="provider_tokens_title">Tokens spent (%1$s)</string>
+    <string name="provider_tokens_detail">Total: %1$s (in: %2$s · out: %3$s) · %4$d req.</string>
+    <string name="not_configured">Not configured</string>
+    <string name="test_ok_local">OK: %1$s</string>
+    <string name="test_ok_cloud">OK: %1$d models</string>
+    <string name="temperature">Model temperature</string>
+    <string name="temperature_desc">Randomness and creativity of AI wording (lower = steadier JSON, higher = wilder text).</string>
+
+    <string name="sec_background">Background</string>
+    <string name="bg_enable">Background simulation</string>
+    <string name="bg_enable_desc">Allow bots to post, react and promote your posts while the app is closed.</string>
+    <string name="bg_mode">Mode</string>
+    <string name="bg_economy">Economy</string>
+    <string name="bg_realtime">Real-time</string>
+    <string name="bg_economy_desc">Wakes up every 15 minutes via WorkManager to catch up.</string>
+    <string name="bg_realtime_desc">Runs a persistent foreground service with an ongoing notification.</string>
+    <string name="sys_notifications">System notifications</string>
+    <string name="sys_notifications_desc">Send Android notifications for new likes, replies and followers.</string>
+
+    <string name="sec_promotion">Post Promotion</string>
+    <string name="promo_speed">Growth speed</string>
+    <string name="speed_instant">Instant</string>
+    <string name="speed_1m">1m</string>
+    <string name="speed_5m">5m</string>
+    <string name="speed_30m">30m</string>
+    <string name="speed_3h">3h</string>
+    <string name="promo_custom_duration">Custom duration</string>
+    <string name="popularity">Popularity</string>
+    <string name="pop_low">Low</string>
+    <string name="pop_normal">Normal</string>
+    <string name="pop_high">High</string>
+    <string name="pop_celebrity">Viral</string>
+    <string name="viral_chance">Viral chance</string>
+    <string name="start_followers">Starting followers (new profile)</string>
+
+    <string name="sec_bots">Bot Behaviour</string>
+    <string name="world_activity">Organic posts per hour</string>
+    <string name="per_hour_fmt">%1$d/h</string>
+    <string name="max_ai_replies">Max AI replies per post</string>
+    <string name="reply_back_chance">Author reply-back chance</string>
+    <string name="audience_temp">Audience temperature</string>
+    <string name="aud_kind">Kind</string>
+    <string name="aud_balanced">Balanced</string>
+    <string name="aud_spicy">Spicy</string>
+    <string name="aud_toxic">Toxic</string>
+    <string name="aud_kind_desc">Warm and supportive crowd: compliments, kind opinions, almost no negativity.</string>
+    <string name="aud_balanced_desc">Natural everyday mix: casual opinions, compliments, jokes and occasional debates.</string>
+    <string name="aud_spicy_desc">Sharp, ironic and opinionated audience: debates, sarcasm and blunt criticism.</string>
+    <string name="aud_toxic_desc">No brakes: aggressive trolling, savage roasts, dark humor and flame wars.</string>
+    <string name="length_bias">Post length balance</string>
+    <string name="length_shorter">Shorter</string>
+    <string name="length_balanced">Balanced</string>
+    <string name="length_longer">Longer</string>
+    <string name="bot_emoji">Allow emoji in bot posts</string>
+    <string name="bot_emoji_desc">Some personas may occasionally use emoji.</string>
+    <string name="bot_language">Bot content language</string>
+    <string name="personalization">Feed personalization</string>
+    <string name="custom_rules_label">World &amp; content rules</string>
+    <string name="custom_rules_placeholder">e.g. write in lowercase, post cyberpunk art and cat photos, everyone talks like 2000s gamers, anime-style avatars</string>
+    <string name="custom_rules_desc">Applies to everything: writing style, post topics, replies, DMs, nicknames, avatars and image search queries. Saved automatically.</string>
+    <string name="custom_rules_share">Share of bots following these rules</string>
+    <string name="custom_rules_all">100% (all)</string>
+
+    <string name="sec_world">World</string>
+    <string name="bots_per_page">New personas per page</string>
+    <string name="ephemeral_retention">Ephemeral persona retention</string>
+    <string name="hours_fmt">%1$dh</string>
+    <string name="sec_fmt">%1$ds</string>
+    <string name="internet_avatars">Internet avatars share</string>
+    <string name="internet_avatars_desc">Share of personas that fetch photos from open sources.</string>
+    <string name="saved_bots">Saved personas</string>
+    <string name="saved_bots_count">%1$d saved</string>
+    <string name="saved_bots_empty">No saved personas</string>
+    <string name="saved_bots_empty_desc">Like, reply to or follow any persona to keep them permanently.</string>
+    <string name="reset_world">Rebuild world</string>
+    <string name="reset_world_desc">Delete all personas and bot posts, keep your profiles.</string>
+    <string name="reset_world_confirm">All personas and their posts will be deleted and generated anew. Your profiles remain.</string>
+    <string name="reset_all">Reset everything</string>
+    <string name="reset_all_desc">Erase all profiles, posts and return to initial setup.</string>
+    <string name="reset_all_confirm">All profiles, posts, notifications and personas will be permanently erased.</string>
+    <string name="reset_action">Reset</string>
+    <string name="cancel">Cancel</string>
+
+    <string name="sec_usage">Usage &amp; Limits</string>
+    <string name="requests_per_hour">Request limit per hour</string>
+    <string name="unlimited">Unlimited</string>
+    <string name="usage_today">Today</string>
+    <string name="usage_total">All time</string>
+    <string name="usage_fmt">%1$d requests · %2$s tokens</string>
+
+    <string name="sec_app">Application</string>
+    <string name="ui_language">Interface language</string>
+    <string name="lang_system">System</string>
+    <string name="version_label">Version</string>
+
+    <!-- Chats (DMs) -->
+    <string name="chats_title">Messages</string>
+    <string name="chats_tab_all">Chats</string>
+    <string name="chats_tab_requests">Requests</string>
+    <string name="chats_tab_requests_n">Requests (%1$d)</string>
+    <string name="chats_empty">No chats yet</string>
+    <string name="chats_empty_desc">Tap + to message someone you follow, or open any persona profile and tap the message icon.</string>
+    <string name="chats_requests_empty">No message requests</string>
+    <string name="chats_requests_empty_desc">When a random persona messages you first, their request will appear here.</string>
+    <string name="new_chat_title">New message</string>
+    <string name="new_chat_search">Filter followed or saved personas</string>
+    <string name="new_chat_empty">No personas available</string>
+    <string name="new_chat_empty_desc">Follow or interact with personas first, or message anyone directly from their profile.</string>
+    <string name="chat_typing">typing...</string>
+    <string name="chat_start_title">Chat with %1$s</string>
+    <string name="chat_start_desc">Send a message, photo or GIF. They will reply in character.</string>
+    <string name="chat_input_placeholder">Message...</string>
+    <string name="chat_request_prompt">@%1$s wants to message you</string>
+    <string name="chat_request_accept">Accept</string>
+    <string name="chat_request_delete">Delete</string>
+    <string name="delete_chat">Delete chat</string>
+    <string name="delete_chat_confirm">This chat and all its messages will be permanently deleted.</string>
+    <string name="notif_dm">sent you a message</string>
+
+    <!-- GIF picker -->
+    <string name="gif_picker_title">Choose GIF</string>
+    <string name="gif_from_gallery">From gallery</string>
+    <string name="gif_search_placeholder">Search GIFs (e.g. cat, laugh, reaction)</string>
+    <string name="gif_loading">Loading...</string>
+    <string name="gif_empty">No GIFs found</string>
+
+    <!-- New settings (Speed, Bot Images, Chats) -->
+    <string name="fast_mode_title">Streaming load</string>
+    <string name="fast_mode_desc">Shows posts and replies one by one as they arrive instead of waiting for the full batch.</string>
+    <string name="bot_images_share">Bot images from internet</string>
+    <string name="bot_images_share_desc">How often personas attach topic photos or reaction pics to posts, replies and chats.</string>
+    <string name="image_source_mode">Image sources</string>
+    <string name="img_src_auto_custom">Auto + sites</string>
+    <string name="img_src_custom_only">Sites only</string>
+    <string name="img_src_auto_only">Auto only</string>
+    <string name="custom_image_sites">Custom image websites</string>
+    <string name="custom_image_sites_desc">Optional domains or page URLs separated by commas or new lines (e.g. unsplash.com, pinterest.com, reddit.com, safebooru.org).</string>
+    <string name="sec_chats">Direct Messages</string>
+    <string name="dm_incoming_rate">Incoming bot messages</string>
+    <string name="dm_incoming_rate_desc">How often random personas or followers message you first (strangers arrive in Requests).</string>
+    <string name="dm_rate_off">Off</string>
+    <string name="dm_rate_rare">Rare</string>
+    <string name="dm_rate_normal">Normal</string>
+    <string name="dm_rate_frequent">Often</string>
+    <string name="dm_instant_reply">Instant DM replies</string>
+    <string name="dm_instant_reply_desc">Off: bots pause 2-6 seconds with a typing indicator like real people. On: reply immediately.</string>
+
+    <!-- Time -->
+    <string name="time_now">now</string>
+    <string name="time_minutes">%1$dm</string>
+    <string name="time_hours">%1$dh</string>
+    <string name="time_days">%1$dd</string>
+
+    <!-- Plurals -->
+    <plurals name="n_votes">
+        <item quantity="one">%1$s vote</item>
+        <item quantity="other">%1$s votes</item>
+    </plurals>
+    <plurals name="n_likes">
+        <item quantity="one">%1$d like</item>
+        <item quantity="other">%1$d likes</item>
+    </plurals>
+    <plurals name="n_replies">
+        <item quantity="one">%1$d reply</item>
+        <item quantity="other">%1$d replies</item>
+    </plurals>
+    <plurals name="n_followers">
+        <item quantity="one">%1$d follower</item>
+        <item quantity="other">%1$d followers</item>
+    </plurals>
+    <plurals name="n_other">
+        <item quantity="one">%1$d event</item>
+        <item quantity="other">%1$d events</item>
+    </plurals>
+    <plurals name="away_summary">
+        <item quantity="one">While you were away: %1$d new notification</item>
+        <item quantity="other">While you were away: %1$d new notifications</item>
+    </plurals>
+</resources>

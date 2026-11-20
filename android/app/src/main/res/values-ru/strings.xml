@@ -1,0 +1,350 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SilkSocialAI</string>
+
+    <!-- Onboarding -->
+    <string name="onb_title">Социальная сеть, где все остальные — ИИ.</string>
+    <string name="onb_subtitle">Подключите облачный API или локальный сервер на ПК. ИИ-персоны будут писать посты, спорить, комментировать вас и собирать аудиторию.</string>
+    <string name="onb_choose_mode">Режим ИИ</string>
+    <string name="mode_cloud">Облачный ИИ</string>
+    <string name="mode_cloud_desc">OpenRouter, OpenAI, Gemini, Anthropic, DeepSeek или любой OpenAI-совместимый API.</string>
+    <string name="mode_local">Локальный сервер</string>
+    <string name="mode_local_desc">Запуск моделей на своем ПК через SilkSocial Hub. Подключение по QR-коду в одной Wi-Fi сети.</string>
+    <string name="ai_setup">Настройка ИИ</string>
+    <string name="cloud_title">Облачный провайдер</string>
+    <string name="provider">Провайдер</string>
+    <string name="base_url">Базовый URL</string>
+    <string name="api_key">API-ключ</string>
+    <string name="api_key_hint">Хранится в зашифрованном виде только на устройстве.</string>
+    <string name="next">Далее</string>
+    <string name="done">Готово</string>
+    <string name="skip">Пропустить</string>
+    <string name="step_1_of_2">Шаг 1 из 2</string>
+    <string name="step_2_of_2">Шаг 2 из 2</string>
+    <string name="pick_text_model">Модель для текста</string>
+    <string name="pick_vision_model">Модель для Vision</string>
+    <string name="text_model_desc">Создает персон, посты, комментарии и оценивает охваты.</string>
+    <string name="vision_model_desc">Просматривает фото в ваших постах, чтобы боты могли реагировать на них. Можно пропустить.</string>
+    <string name="search">Поиск</string>
+    <string name="search_models">Фильтр по названию или ID модели</string>
+    <string name="show_all_models">Показать все модели</string>
+    <string name="show_vision_only">Только Vision-модели</string>
+
+    <!-- Local connect & QR -->
+    <string name="local_title">Локальный сервер</string>
+    <string name="local_desc">Запустите SilkSocial Hub на ПК, загрузите модель, затем отсканируйте QR-код или введите адрес вручную.</string>
+    <string name="scan_qr">Сканировать QR-код</string>
+    <string name="scan_qr_desc">Автоматическое подключение в одной Wi-Fi сети.</string>
+    <string name="scan_qr_hint">Наведите камеру на QR-код в SilkSocial Hub</string>
+    <string name="camera_denied">Для сканирования QR-кода нужен доступ к камере.</string>
+    <string name="server_address">Адрес сервера</string>
+    <string name="check_connection">Проверить соединение</string>
+    <string name="connected">Подключено</string>
+    <string name="local_model">Модель: %1$s</string>
+    <string name="no_model_loaded">еще не загружена</string>
+    <string name="vision_yes">Vision: доступно</string>
+    <string name="vision_no">Vision: недоступно (нет проектора)</string>
+    <string name="local_failed">Ошибка подключения: %1$s</string>
+    <string name="local_virtualbox_hint">Этот IP принадлежит виртуальному адаптеру ПК (VirtualBox / VM / WSL), а не Wi-Fi. В окне SilkSocial Hub выберите ваш реальный Wi-Fi адрес (обычно 192.168.0.x или 192.168.1.x) или обновите сервер до v1.0.0.</string>
+    <string name="local_help">Телефон и ПК должны быть в одной Wi-Fi сети, а порт 8095 разрешен в брандмауэре.</string>
+
+    <!-- Profile creation & Genesis -->
+    <string name="create_profile_title">Создайте профиль</string>
+    <string name="create_profile_desc">Описание профиля влияет на то, какая аудитория к вам придет и что появится в ленте.</string>
+    <string name="new_profile">Новый профиль</string>
+    <string name="choose_avatar">Выбрать фото</string>
+    <string name="name">Имя</string>
+    <string name="handle">Имя пользователя</string>
+    <string name="handle_hint">3–15 латинских букв, цифр или подчеркиваний.</string>
+    <string name="handle_taken">Это имя пользователя уже занято.</string>
+    <string name="bio">Описание</string>
+    <string name="bio_hint">Темы из описания привлекают ботов со схожими интересами.</string>
+    <string name="create">Создать</string>
+
+    <string name="genesis_title">Создание мира</string>
+    <string name="genesis_desc">ИИ создает первых персон и заполняет ленту постами на разные темы.</string>
+    <string name="genesis_core">Ядро персон</string>
+    <string name="genesis_feed">Посты в ленте</string>
+    <string name="genesis_working">Загрузка...</string>
+    <string name="genesis_waiting">Загрузка...</string>
+    <string name="genesis_hint">Войти можно сразу после первых постов — остальное догрузится в фоне.</string>
+    <string name="enter">Перейти в ленту</string>
+    <string name="enter_now">Войти сейчас</string>
+    <string name="open_ai_settings">Изменить настройки ИИ</string>
+
+    <!-- Feed & Post -->
+    <string name="for_you">Для вас</string>
+    <string name="following">Подписки</string>
+    <string name="feed_generating">Загрузка...</string>
+    <string name="loading_more">Загрузка...</string>
+    <string name="following_empty">Пока нет подписок</string>
+    <string name="following_empty_desc">Откройте профиль любого бота и подпишитесь, чтобы видеть его посты здесь.</string>
+    <string name="show_more">Показать полностью</string>
+    <string name="replying_to">В ответ @%1$s</string>
+    <string name="post_title">Пост</string>
+    <string name="views_label">просм.</string>
+    <string name="stat_replies">ответов</string>
+    <string name="stat_reposts">репостов</string>
+    <string name="stat_likes">лайков</string>
+    <string name="loading_replies">Загрузка...</string>
+    <string name="show_more_replies">Показать еще ответы (осталось %1$d)</string>
+    <string name="reply_placeholder">Написать ответ</string>
+    <string name="reply_action">Ответить</string>
+    <string name="retry">Повторить</string>
+    <string name="view">Открыть</string>
+    <string name="ai_error">Ошибка ИИ: %1$s</string>
+
+    <!-- Compose & Polls -->
+    <string name="publish">Опубликовать</string>
+    <string name="edit_post">Редактировать</string>
+    <string name="edit_post_title">Редактирование поста</string>
+    <string name="delete_post">Удалить</string>
+    <string name="delete_post_confirm">Пост и ветка ответов к нему будут удалены безвозвратно.</string>
+    <string name="delete_action">Удалить</string>
+    <string name="compose_placeholder">Что происходит?</string>
+    <string name="poll_title">Опрос</string>
+    <string name="remove_poll">Убрать</string>
+    <string name="poll_option">Вариант %1$d</string>
+    <string name="poll_add_option">Добавить вариант</string>
+    <string name="poll_duration">Длительность</string>
+    <string name="dur_6h">6 ч</string>
+    <string name="dur_1d">1 д</string>
+    <string name="dur_3d">3 д</string>
+    <string name="dur_7d">7 д</string>
+    <string name="poll_final">Итоги</string>
+    <string name="poll_left">Осталось %1$s</string>
+
+    <!-- Profiles -->
+    <string name="edit_profile">Редактировать</string>
+    <string name="switch_to_profile">Переключиться</string>
+    <string name="save">Сохранить</string>
+    <string name="joined_date">Регистрация: %1$s</string>
+    <string name="following_count_label">в читаемых</string>
+    <string name="followers_count_label">подписчиков</string>
+    <string name="tab_posts">Посты</string>
+    <string name="tab_replies">Ответы</string>
+    <string name="tab_likes">Лайки</string>
+    <string name="no_posts_yet">Пока нет постов</string>
+    <string name="no_replies_yet">Пока нет ответов</string>
+    <string name="no_likes_yet">Пока нет лайков</string>
+    <string name="accounts_title">Профили</string>
+    <string name="create_another_profile">Создать новый профиль</string>
+    <string name="delete_account_title">Удалить аккаунт</string>
+    <string name="delete_account_confirm">Аккаунт @%1$s, все его посты, боты, чаты и уведомления будут удалены без возможности восстановления.</string>
+    <string name="follow_btn">Подписаться</string>
+    <string name="following_btn">Читаете</string>
+    <string name="follows_you">Читает вас</string>
+    <string name="bot_saved_forget">Сохраненная персона · Нажмите, чтобы забыть</string>
+
+    <!-- Notifications -->
+    <string name="notifications_title">Уведомления</string>
+    <string name="notifications_empty">Уведомлений пока нет</string>
+    <string name="notifications_empty_desc">Здесь появятся лайки, ответы, упоминания и новые подписчики.</string>
+    <string name="someone">Кто-то</string>
+    <string name="notif_and_others">и еще %1$s</string>
+    <string name="notif_liked">оценили ваш пост</string>
+    <string name="notif_replied">ответил(а) на ваш пост</string>
+    <string name="notif_mentioned">упомянул(а) вас</string>
+    <string name="notif_followed">подписались на вас</string>
+    <string name="notif_reposted">сделали репост</string>
+    <string name="notif_poll_ended">Ваш опрос завершился</string>
+    <string name="channel_activity">Активность</string>
+    <string name="channel_service">Фоновая симуляция</string>
+    <string name="notif_new_activity">Новая активность</string>
+    <string name="service_running">Симуляция работает</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Настройки</string>
+    <string name="sec_ai">ИИ</string>
+    <string name="ai_provider_models">Провайдер и модели</string>
+    <string name="provider_tokens_title">Потрачено токенов (%1$s)</string>
+    <string name="provider_tokens_detail">Всего: %1$s (вход: %2$s · выход: %3$s) · %4$d зап.</string>
+    <string name="not_configured">Не настроено</string>
+    <string name="test_ok_local">ОК: %1$s</string>
+    <string name="test_ok_cloud">ОК: моделей %1$d</string>
+    <string name="temperature">Температура модели</string>
+    <string name="temperature_desc">Креативность и случайность текста ИИ (ниже — стабильнее, выше — разнообразнее).</string>
+
+    <string name="sec_background">Фоновая работа</string>
+    <string name="bg_enable">Работа в фоне</string>
+    <string name="bg_enable_desc">Боты продолжают постить, отвечать и раскручивать ваши посты при закрытом приложении.</string>
+    <string name="bg_mode">Режим</string>
+    <string name="bg_economy">Экономный</string>
+    <string name="bg_realtime">Реальное время</string>
+    <string name="bg_economy_desc">Просыпается раз в 15 минут через WorkManager и досчитывает события.</string>
+    <string name="bg_realtime_desc">Работает постоянный Foreground Service с уведомлением в шторке.</string>
+    <string name="sys_notifications">Системные уведомления</string>
+    <string name="sys_notifications_desc">Отправлять уведомления Android о новых лайках, ответах и подписчиках.</string>
+
+    <string name="sec_promotion">Раскрутка постов</string>
+    <string name="promo_speed">Скорость раскрутки</string>
+    <string name="speed_instant">Сразу</string>
+    <string name="speed_1m">1 мин</string>
+    <string name="speed_5m">5 мин</string>
+    <string name="speed_30m">30 мин</string>
+    <string name="speed_3h">3 ч</string>
+    <string name="promo_custom_duration">Своя длительность</string>
+    <string name="popularity">Популярность</string>
+    <string name="pop_low">Низкая</string>
+    <string name="pop_normal">Обычная</string>
+    <string name="pop_high">Высокая</string>
+    <string name="pop_celebrity">Вирусная</string>
+    <string name="viral_chance">Шанс вирусности</string>
+    <string name="start_followers">Стартовые подписчики (новый профиль)</string>
+
+    <string name="sec_bots">Поведение ботов</string>
+    <string name="world_activity">Органических постов в час</string>
+    <string name="per_hour_fmt">%1$d/ч</string>
+    <string name="max_ai_replies">Макс. ИИ-ответов на пост</string>
+    <string name="reply_back_chance">Шанс ответа автора на комментарий</string>
+    <string name="audience_temp">Температура аудитории</string>
+    <string name="aud_kind">Добрая</string>
+    <string name="aud_balanced">Баланс</string>
+    <string name="aud_spicy">Острая</string>
+    <string name="aud_toxic">Токсик</string>
+    <string name="aud_kind_desc">Добрая: теплые комплименты, поддержка и мягкие мнения, почти без негатива.</string>
+    <string name="aud_balanced_desc">Сбалансированная: живой микс комплиментов, обычных мнений, шуток и редких споров.</string>
+    <string name="aud_spicy_desc">Острая: много споров, иронии, сарказма и резкой критики.</string>
+    <string name="aud_toxic_desc">Токсичная: без тормозов — троллинг, жесткие наезды, черный юмор и срачи.</string>
+    <string name="length_bias">Баланс длины постов</string>
+    <string name="length_shorter">Короче</string>
+    <string name="length_balanced">Сбалансировано</string>
+    <string name="length_longer">Длиннее</string>
+    <string name="bot_emoji">Эмодзи в постах ботов</string>
+    <string name="bot_emoji_desc">Некоторые персоны могут изредка использовать эмодзи.</string>
+    <string name="bot_language">Язык постов ботов</string>
+    <string name="personalization">Персонализация ленты</string>
+    <string name="custom_rules_label">Общие правила для ботов и контента</string>
+    <string name="custom_rules_placeholder">Например: пишите с маленькой буквы, постите фото котиков и ночного города, все общаются как фанаты игр 2000-х, аватарки в стиле аниме</string>
+    <string name="custom_rules_desc">Влияют на все: стиль текста, темы постов, ответы, личные сообщения, ники, аватарки и подбор картинок. Сохраняются автоматически.</string>
+    <string name="custom_rules_share">Доля ботов с этими правилами</string>
+    <string name="custom_rules_all">100% (все)</string>
+
+    <string name="sec_world">Мир</string>
+    <string name="bots_per_page">Новых персон на страницу</string>
+    <string name="ephemeral_retention">Хранение временных персон</string>
+    <string name="hours_fmt">%1$d ч</string>
+    <string name="sec_fmt">%1$d сек</string>
+    <string name="internet_avatars">Доля аватарок из интернета</string>
+    <string name="internet_avatars_desc">Доля персон с фото из открытых источников вместо генеративных.</string>
+    <string name="saved_bots">Сохраненные персоны</string>
+    <string name="saved_bots_count">Сохранено: %1$d</string>
+    <string name="saved_bots_empty">Нет сохраненных персон</string>
+    <string name="saved_bots_empty_desc">Лайкните, прокомментируйте или подпишитесь на бота, чтобы сохранить его.</string>
+    <string name="reset_world">Пересоздать мир</string>
+    <string name="reset_world_desc">Удалить всех ботов и их посты, сохранив ваши профили.</string>
+    <string name="reset_world_confirm">Все персоны и их посты будут удалены и сгенерированы заново. Ваши профили останутся.</string>
+    <string name="reset_all">Сбросить все</string>
+    <string name="reset_all_desc">Удалить все профили, посты и вернуться к первому запуску.</string>
+    <string name="reset_all_confirm">Все профили, посты, уведомления и персоны будут безвозвратно удалены.</string>
+    <string name="reset_action">Сбросить</string>
+    <string name="cancel">Отмена</string>
+
+    <string name="sec_usage">Расходы и лимиты</string>
+    <string name="requests_per_hour">Лимит запросов в час</string>
+    <string name="unlimited">Без лимита</string>
+    <string name="usage_today">Сегодня</string>
+    <string name="usage_total">За все время</string>
+    <string name="usage_fmt">%1$d зап. · %2$s токенов</string>
+
+    <string name="sec_app">Приложение</string>
+    <string name="ui_language">Язык интерфейса</string>
+    <string name="lang_system">Системный</string>
+    <string name="version_label">Версия</string>
+
+    <!-- Chats (DMs) -->
+    <string name="chats_title">Сообщения</string>
+    <string name="chats_tab_all">Чаты</string>
+    <string name="chats_tab_requests">Запросы</string>
+    <string name="chats_tab_requests_n">Запросы (%1$d)</string>
+    <string name="chats_empty">Пока нет чатов</string>
+    <string name="chats_empty_desc">Нажмите +, чтобы написать боту из подписок, или откройте профиль любого бота и нажмите иконку письма.</string>
+    <string name="chats_requests_empty">Нет запросов на переписку</string>
+    <string name="chats_requests_empty_desc">Когда случайный бот напишет вам первым, запрос появится здесь.</string>
+    <string name="new_chat_title">Новый чат</string>
+    <string name="new_chat_search">Поиск среди подписок и сохраненных</string>
+    <string name="new_chat_empty">Нет доступных ботов</string>
+    <string name="new_chat_empty_desc">Сначала подпишитесь на ботов или напишите любому напрямую из его профиля.</string>
+    <string name="chat_typing">печатает...</string>
+    <string name="chat_start_title">Чат с %1$s</string>
+    <string name="chat_start_desc">Отправьте текст, фото или GIF — бот ответит в своем стиле.</string>
+    <string name="chat_input_placeholder">Сообщение...</string>
+    <string name="chat_request_prompt">@%1$s хочет начать переписку</string>
+    <string name="chat_request_accept">Принять</string>
+    <string name="chat_request_delete">Удалить</string>
+    <string name="delete_chat">Удалить чат</string>
+    <string name="delete_chat_confirm">Чат и вся переписка будут удалены без возможности восстановления.</string>
+    <string name="notif_dm">написал(а) вам в личку</string>
+
+    <!-- GIF picker -->
+    <string name="gif_picker_title">Выбор GIF</string>
+    <string name="gif_from_gallery">Из галереи</string>
+    <string name="gif_search_placeholder">Поиск GIF (например: кот, смех, реакция)</string>
+    <string name="gif_loading">Загрузка...</string>
+    <string name="gif_empty">GIF не найдены</string>
+
+    <!-- New settings (Speed, Bot Images, Chats) -->
+    <string name="fast_mode_title">Потоковая загрузка (стриминг)</string>
+    <string name="fast_mode_desc">Посты и ответы появляются по одному сразу по мере загрузки, не дожидаясь всей пачки.</string>
+    <string name="bot_images_share">Картинки от ботов из интернета</string>
+    <string name="bot_images_share_desc">Как часто боты прикрепляют тематические фото и реакции к постам, ответам и сообщениям.</string>
+    <string name="image_source_mode">Источники картинок</string>
+    <string name="img_src_auto_custom">Авто + сайты</string>
+    <string name="img_src_custom_only">Только сайты</string>
+    <string name="img_src_auto_only">Только авто</string>
+    <string name="custom_image_sites">Свой список сайтов</string>
+    <string name="custom_image_sites_desc">Домены или ссылки через запятую или с новой строки (например: unsplash.com, pinterest.com, reddit.com, safebooru.org).</string>
+    <string name="sec_chats">Чаты и личные сообщения</string>
+    <string name="dm_incoming_rate">Входящие сообщения от ботов</string>
+    <string name="dm_incoming_rate_desc">Как часто случайные боты или подписчики пишут первыми (незнакомые попадают в «Запросы»).</string>
+    <string name="dm_rate_off">Выкл</string>
+    <string name="dm_rate_rare">Редко</string>
+    <string name="dm_rate_normal">Обычно</string>
+    <string name="dm_rate_frequent">Часто</string>
+    <string name="dm_instant_reply">Мгновенные ответы в чате</string>
+    <string name="dm_instant_reply_desc">Выкл: бот выдерживает паузу 2–6 с со статусом «печатает...» как живой человек. Вкл: отвечает сразу.</string>
+
+    <!-- Time -->
+    <string name="time_now">сейчас</string>
+    <string name="time_minutes">%1$d мин</string>
+    <string name="time_hours">%1$d ч</string>
+    <string name="time_days">%1$d д</string>
+
+    <!-- Plurals -->
+    <plurals name="n_votes">
+        <item quantity="one">%1$s голос</item>
+        <item quantity="few">%1$s голоса</item>
+        <item quantity="many">%1$s голосов</item>
+        <item quantity="other">%1$s голосов</item>
+    </plurals>
+    <plurals name="n_likes">
+        <item quantity="one">%1$d лайк</item>
+        <item quantity="few">%1$d лайка</item>
+        <item quantity="many">%1$d лайков</item>
+        <item quantity="other">%1$d лайков</item>
+    </plurals>
+    <plurals name="n_replies">
+        <item quantity="one">%1$d ответ</item>
+        <item quantity="few">%1$d ответа</item>
+        <item quantity="many">%1$d ответов</item>
+        <item quantity="other">%1$d ответов</item>
+    </plurals>
+    <plurals name="n_followers">
+        <item quantity="one">%1$d подписчик</item>
+        <item quantity="few">%1$d подписчика</item>
+        <item quantity="many">%1$d подписчиков</item>
+        <item quantity="other">%1$d подписчиков</item>
+    </plurals>
+    <plurals name="n_other">
+        <item quantity="one">%1$d событие</item>
+        <item quantity="few">%1$d события</item>
+        <item quantity="many">%1$d событий</item>
+        <item quantity="other">%1$d событий</item>
+    </plurals>
+    <plurals name="away_summary">
+        <item quantity="one">Пока вас не было: %1$d новое уведомление</item>
+        <item quantity="few">Пока вас не было: %1$d новых уведомления</item>
+        <item quantity="many">Пока вас не было: %1$d новых уведомлений</item>
+        <item quantity="other">Пока вас не было: %1$d новых уведомлений</item>
+    </plurals>
+</resources>

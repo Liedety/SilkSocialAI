@@ -1,0 +1,8 @@
+data/
+models/*
+!models/.gitkeep
+venv/
+python_runtime/
+python_tools/
+__pycache__/
+*.pyc
