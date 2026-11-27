@@ -95,13 +95,24 @@ class VisionGuardTests(ApiTestBase):
 
 class CompletionTests(ApiTestBase):
     def test_non_stream_separates_reasoning(self):
-        self.load_fake(FakeLlama())
+        self.load_fake(FakeLlama(chunks=["<think>pl", "an</think>", "Hello from ", "the hub."]))
         res = self.client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]})
         self.assertEqual(res.status_code, 200)
         msg = res.json()["choices"][0]["message"]
         self.assertEqual(msg["content"], "Hello from the hub.")
         self.assertEqual(msg["reasoning_content"], "plan")
         self.assertIn("X-SilkSocial-Context", res.headers)
+
+    def test_non_stream_cuts_invented_user_turn(self):
+        self.load_fake(FakeLlama(chunks=["ну латте наверное", "\nUSER: kot: а ты любишь", " сладкое?"]))
+        res = self.client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(res.json()["choices"][0]["message"]["content"], "ну латте наверное")
+
+    def test_default_stops_include_role_labels(self):
+        llama = FakeLlama(chunks=["ok"])
+        params = api.build_generation_params({}, [{"role": "user", "content": "hi"}], 64, llama)
+        for token in ("USER:", "ASSISTANT:", "\nHuman:", "<turn|>", "<|turn>", "<end_of_turn>"):
+            self.assertIn(token, params["stop"])
 
     def test_stream_separates_reasoning(self):
         self.load_fake(FakeLlama())
@@ -117,15 +128,38 @@ class CompletionTests(ApiTestBase):
         self.assertEqual(content, "Hello")
         self.assertEqual(reasoning, "plan")
 
-    def test_response_format_json_object_is_passed_through(self):
-        llama = FakeLlama(text='{"posts": []}')
+    def test_json_request_stops_after_complete_object(self):
+        llama = FakeLlama(chunks=['{"messages": ["ну ', 'латте"], "image_query": null}', '\nUSER: kot: а ты?"}'])
         self.load_fake(llama)
         res = self.client.post("/v1/chat/completions", json={
             "messages": [{"role": "user", "content": "json"}],
             "response_format": {"type": "json_object"},
         })
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(json.loads(res.json()["choices"][0]["message"]["content"]), {"posts": []})
+        content = res.json()["choices"][0]["message"]["content"]
+        self.assertEqual(json.loads(content), {"messages": ["ну латте"], "image_query": None})
+        # No grammar is forced on the engine unless the client asks for it.
+        self.assertIsNone(llama.calls[0]["response_format"])
+
+    def test_json_stream_stops_after_complete_object(self):
+        llama = FakeLlama(chunks=['{"items":[{"t":"a}b"}', ']}', ' trailing', ' USER: more'])
+        self.load_fake(llama)
+        body = {"messages": [{"role": "user", "content": "json"}], "stream": True, "response_format": {"type": "json_object"}}
+        with self.client.stream("POST", "/v1/chat/completions", json=body) as res:
+            lines = [line for line in res.iter_lines() if line.startswith("data: ")]
+        content = "".join(json.loads(l[6:])["choices"][0]["delta"].get("content", "") for l in lines[:-1])
+        self.assertEqual(json.loads(content), {"items": [{"t": "a}b"}]})
+        self.assertEqual(lines[-1], "data: [DONE]")
+
+    def test_grammar_opt_in_passes_response_format(self):
+        llama = FakeLlama(chunks=['{"posts": []}'])
+        self.load_fake(llama)
+        res = self.client.post("/v1/chat/completions", json={
+            "messages": [{"role": "user", "content": "json"}],
+            "response_format": {"type": "json_object"},
+            "grammar": True,
+        })
+        self.assertEqual(res.status_code, 200)
         self.assertEqual(llama.calls[0]["response_format"], {"type": "json_object"})
 
     def test_response_format_ignored_when_engine_lacks_it(self):
@@ -138,6 +172,7 @@ class CompletionTests(ApiTestBase):
         res = self.client.post("/v1/chat/completions", json={
             "messages": [{"role": "user", "content": "json"}],
             "response_format": {"type": "json_object"},
+            "grammar": True,
         })
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["choices"][0]["message"]["content"], "ok")

@@ -121,6 +121,15 @@ def plan_load(
             if gpu <= gpu_budget and ram <= ram_budget + 1:
                 return _finish(info, ctx, n_layer, kv_type, use_flash, hw, mmproj_bytes, kv_tok, warnings, ctx_train)
 
+        # Pass 1b: a full GPU offload with a slightly smaller context is several times faster than a
+        # partial offload; social-feed prompts are short, so 6144 tokens are plenty.
+        for ctx in (6144,):
+            if ctx > steps[-1] or ctx < lowest or ctx >= comfort_floor:
+                continue
+            gpu, ram = _memory_use(info, mmproj_bytes, kv_tok, ctx, n_layer)
+            if gpu <= gpu_budget and ram <= ram_budget + 1:
+                return _finish(info, ctx, n_layer, kv_type, use_flash, hw, mmproj_bytes, kv_tok, warnings, ctx_train)
+
         # Pass 2: partial offload, keep a comfortable context and push as many layers as fit.
         for ctx in (16384, 12288, 8192, 6144, 4096, 3072, 2048):
             if ctx > steps[-1] or ctx < lowest:

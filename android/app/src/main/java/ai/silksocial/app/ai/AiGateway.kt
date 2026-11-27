@@ -1,6 +1,7 @@
 package ai.silksocial.app.ai
 
 import ai.silksocial.app.data.settings.AiMode
+import ai.silksocial.app.data.settings.AiPurpose
 import ai.silksocial.app.data.settings.AppSettings
 import ai.silksocial.app.data.settings.SecureKeyStore
 import ai.silksocial.app.data.settings.SettingsRepository
@@ -58,6 +59,8 @@ class AiGateway(
     private val limiter = RateLimiter()
     private var semaphore = Semaphore(3)
     private var semaphoreSize = 3
+    /** The local PC server runs one generation at a time; it gets its own queue so cloud calls never wait on it. */
+    private val localSemaphore = Semaphore(1)
     @Volatile private var rateLimitUntil: Long = 0L
     @Volatile private var lastRequestFinishedAt: Long = 0L
     @Volatile private var adaptiveFreeGapMs: Long = 1_500L
@@ -73,25 +76,53 @@ class AiGateway(
         cleanStreak = 0
     }
 
+    /** True when the cloud provider has a chat model (and a key, unless it is a keyless custom endpoint). */
+    fun cloudReady(s: AppSettings = settings.current): Boolean =
+        s.textModel.isNotBlank() && (s.providerId == ProviderCatalog.CUSTOM || keys.get(s.providerId).isNotBlank())
+
+    fun localReady(s: AppSettings = settings.current): Boolean = s.localUrl.isNotBlank()
+
+    /** Backend that serves [purpose]: the per-purpose route when that backend is ready, else the primary mode. */
+    fun modeFor(s: AppSettings, purpose: AiPurpose): AiMode {
+        val route = s.aiRoutes[purpose.key]
+        if (route == AiMode.CLOUD && cloudReady(s) && (purpose != AiPurpose.VISION || s.visionModel.isNotBlank())) return AiMode.CLOUD
+        if (route == AiMode.LOCAL && localReady(s) && (purpose != AiPurpose.VISION || s.localVision)) return AiMode.LOCAL
+        return s.aiMode
+    }
+
     fun isConfigured(s: AppSettings = settings.current): Boolean = when (s.aiMode) {
         AiMode.CLOUD -> s.textModel.isNotBlank()
         AiMode.LOCAL -> s.localUrl.isNotBlank()
         AiMode.NONE -> false
     }
 
-    fun visionAvailable(s: AppSettings = settings.current): Boolean = when (s.aiMode) {
+    private fun isConfigured(s: AppSettings, mode: AiMode): Boolean = when (mode) {
+        AiMode.CLOUD -> s.textModel.isNotBlank()
+        AiMode.LOCAL -> s.localUrl.isNotBlank()
+        AiMode.NONE -> false
+    }
+
+    fun visionAvailable(s: AppSettings = settings.current): Boolean = when (modeFor(s, AiPurpose.VISION)) {
         AiMode.CLOUD -> s.visionModel.isNotBlank()
         AiMode.LOCAL -> s.localVision
         AiMode.NONE -> false
     }
 
-    fun isRateSensitive(s: AppSettings = settings.current, model: String = s.textModel): Boolean =
-        ModelCatalogParser.isFreeModel(model) ||
-            (s.providerId == "gemini" && model.contains("gemma", ignoreCase = true))
+    /** Free / rate limited cloud models (only relevant when [purpose] actually goes to the cloud). */
+    fun isRateSensitive(s: AppSettings = settings.current, model: String = s.textModel, purpose: AiPurpose = AiPurpose.FEED): Boolean =
+        modeFor(s, purpose) == AiMode.CLOUD && (
+            ModelCatalogParser.isFreeModel(model) ||
+                (s.providerId == "gemini" && model.contains("gemma", ignoreCase = true))
+            )
 
     fun concurrency(s: AppSettings = settings.current): Int = when {
         s.aiMode == AiMode.LOCAL -> 1
         isRateSensitive(s) -> 1
+        else -> ProviderCatalog.byId(s.providerId).concurrency
+    }
+
+    private fun cloudConcurrency(s: AppSettings): Int = when {
+        ModelCatalogParser.isFreeModel(s.textModel) || (s.providerId == "gemini" && s.textModel.contains("gemma", true)) -> 1
         else -> ProviderCatalog.byId(s.providerId).concurrency
     }
 
@@ -108,20 +139,22 @@ class AiGateway(
         )
     }
 
-    private fun client(s: AppSettings): LlmClient = when (s.aiMode) {
-        AiMode.LOCAL -> OpenAiCompatClient(http, ProviderCatalog.normalizeLocalUrl(s.localUrl), "")
+    private fun client(s: AppSettings, mode: AiMode): LlmClient = when (mode) {
+        // json_object lets SilkSocial Hub end generation right after the JSON (no invented "USER:" turns).
+        AiMode.LOCAL -> OpenAiCompatClient(http, ProviderCatalog.normalizeLocalUrl(s.localUrl), "", jsonMode = true)
         AiMode.CLOUD -> clientFor(ProviderCatalog.byId(s.providerId), keys.get(s.providerId), s.customBaseUrl)
         AiMode.NONE -> throw AiNotConfiguredException()
     }
 
-    private fun textModel(s: AppSettings) =
-        if (s.aiMode == AiMode.LOCAL) s.localModelName.ifBlank { "local" } else ModelCatalogParser.sanitizeChatModel(s.textModel)
-    private fun visionModel(s: AppSettings) =
-        if (s.aiMode == AiMode.LOCAL) s.localModelName.ifBlank { "local" } else ModelCatalogParser.sanitizeChatModel(s.visionModel)
+    private fun textModel(s: AppSettings, mode: AiMode) =
+        if (mode == AiMode.LOCAL) s.localModelName.ifBlank { "local" } else ModelCatalogParser.sanitizeChatModel(s.textModel)
+    private fun visionModel(s: AppSettings, mode: AiMode) =
+        if (mode == AiMode.LOCAL) s.localModelName.ifBlank { "local" } else ModelCatalogParser.sanitizeChatModel(s.visionModel)
 
     @Synchronized
-    private fun currentSemaphore(s: AppSettings): Semaphore {
-        val size = concurrency(s)
+    private fun currentSemaphore(s: AppSettings, mode: AiMode): Semaphore {
+        if (mode == AiMode.LOCAL) return localSemaphore
+        val size = cloudConcurrency(s)
         if (size != semaphoreSize) {
             semaphore = Semaphore(size)
             semaphoreSize = size
@@ -129,11 +162,19 @@ class AiGateway(
         return semaphore
     }
 
-    suspend fun text(system: String, user: String, json: Boolean = true, maxTokens: Int = 3000, temperature: Float? = null): String {
+    suspend fun text(
+        system: String,
+        user: String,
+        json: Boolean = true,
+        maxTokens: Int = 3000,
+        temperature: Float? = null,
+        purpose: AiPurpose = AiPurpose.FEED,
+    ): String {
         val s = settings.current
-        if (!isConfigured(s)) throw AiNotConfiguredException()
-        return run(s, ChatRequest(
-            model = textModel(s),
+        val mode = modeFor(s, purpose)
+        if (!isConfigured(s, mode)) throw AiNotConfiguredException()
+        return run(s, mode, ChatRequest(
+            model = textModel(s, mode),
             messages = listOf(ChatMessage("system", system), ChatMessage("user", user)),
             json = json,
             temperature = temperature ?: s.temperature,
@@ -148,14 +189,17 @@ class AiGateway(
         json: Boolean = true,
         maxTokens: Int = 3000,
         temperature: Float? = null,
+        purpose: AiPurpose = AiPurpose.FEED,
         onDelta: suspend (String) -> Unit,
     ): String {
         val s = settings.current
-        if (!isConfigured(s)) throw AiNotConfiguredException()
+        val mode = modeFor(s, purpose)
+        if (!isConfigured(s, mode)) throw AiNotConfiguredException()
         return run(
             s,
+            mode,
             ChatRequest(
-                model = textModel(s),
+                model = textModel(s, mode),
                 messages = listOf(ChatMessage("system", system), ChatMessage("user", user)),
                 json = json,
                 temperature = temperature ?: s.temperature,
@@ -169,8 +213,9 @@ class AiGateway(
     suspend fun vision(system: String, user: String, imageBase64: String, maxTokens: Int = 600): String {
         val s = settings.current
         if (!visionAvailable(s)) throw AiNotConfiguredException()
-        return run(s, ChatRequest(
-            model = visionModel(s),
+        val mode = modeFor(s, AiPurpose.VISION)
+        return run(s, mode, ChatRequest(
+            model = visionModel(s, mode),
             messages = listOf(ChatMessage("system", system), ChatMessage("user", user, listOf(imageBase64))),
             json = false,
             temperature = 0.7f,
@@ -178,15 +223,17 @@ class AiGateway(
         ))
     }
 
-    private suspend fun run(s: AppSettings, request: ChatRequest, onDelta: (suspend (String) -> Unit)? = null): String {
+    private suspend fun run(s: AppSettings, mode: AiMode, request: ChatRequest, onDelta: (suspend (String) -> Unit)? = null): String {
         val wait = limiter.tryAcquire(s.requestsPerHour)
         if (wait > 0) throw RateLimitedException(wait)
-        val sem = currentSemaphore(s)
-        val rateSensitive = s.aiMode == AiMode.CLOUD && isRateSensitive(s, request.model)
+        val sem = currentSemaphore(s, mode)
+        val rateSensitive = mode == AiMode.CLOUD && (
+            ModelCatalogParser.isFreeModel(request.model) || (s.providerId == "gemini" && request.model.contains("gemma", true))
+            )
         val maxRateRetries = 1
         var attempt = 0
         while (true) {
-            val cooldownWait = rateLimitUntil - System.currentTimeMillis()
+            val cooldownWait = if (mode == AiMode.CLOUD) rateLimitUntil - System.currentTimeMillis() else 0L
             if (cooldownWait > 0) delay(cooldownWait)
             val outcome = sem.withPermit {
                 _status.value = _status.value.copy(busy = _status.value.busy + 1)
@@ -195,13 +242,13 @@ class AiGateway(
                         val minGap = adaptiveFreeGapMs - (System.currentTimeMillis() - lastRequestFinishedAt)
                         if (minGap > 0) delay(minGap)
                     }
-                    val c = client(s)
+                    val c = client(s, mode)
                     val result = if (onDelta != null && s.fastMode) {
                         c.chatStream(request, onDelta)
                     } else {
                         c.chat(request)
                     }
-                    lastRequestFinishedAt = System.currentTimeMillis()
+                    if (mode == AiMode.CLOUD) lastRequestFinishedAt = System.currentTimeMillis()
                     if (rateSensitive) {
                         cleanStreak++
                         if (cleanStreak >= 3 && adaptiveFreeGapMs > 1_500L) {
@@ -209,11 +256,11 @@ class AiGateway(
                             cleanStreak = 0
                         }
                     }
-                    account(result, if (s.aiMode == AiMode.LOCAL) "local" else s.providerId)
+                    account(result, if (mode == AiMode.LOCAL) "local" else s.providerId)
                     _status.value = _status.value.copy(lastError = null)
                     Result.success(result.text)
                 } catch (e: Exception) {
-                    lastRequestFinishedAt = System.currentTimeMillis()
+                    if (mode == AiMode.CLOUD) lastRequestFinishedAt = System.currentTimeMillis()
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     Result.failure(e)
                 } finally {

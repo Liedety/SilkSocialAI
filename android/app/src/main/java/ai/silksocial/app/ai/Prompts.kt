@@ -1,6 +1,8 @@
 package ai.silksocial.app.ai
 
 import ai.silksocial.app.sim.Archetypes
+import ai.silksocial.app.sim.Intent
+import ai.silksocial.app.sim.Intents
 import ai.silksocial.app.sim.Length
 import ai.silksocial.app.sim.PostKind
 import ai.silksocial.app.sim.PostSpec
@@ -20,7 +22,9 @@ data class PromptContext(
     val avoidThemes: List<String> = emptyList(),
     val customRules: String = "",
     val customRulesShare: Float = 0.5f,
+    val personalization: Float = 0.6f,
     val botImageShare: Float = 0.25f,
+    val worldEvent: String = "",
 )
 
 data class ExistingPersona(
@@ -33,6 +37,7 @@ data class ExistingPersona(
     val interests: String,
     val relationNote: String = "",
     val recentPosts: List<String> = emptyList(),
+    val customPrompt: String = "",
 )
 
 data class NewPersonaSlot(
@@ -64,45 +69,65 @@ data class DmHistoryLine(
     val fromUser: Boolean,
     val text: String,
     val imageDescription: String? = null,
+    val senderName: String? = null,
+    val replyToSnippet: String? = null,
+    val sharedPostSummary: String? = null,
 )
 
-/** Compact, fast prompts. Instructions are in English for reliability; output language is set explicitly. */
+/** Why a bot writes the first DM. Drives a concrete, grounded opener (never "I found your empty profile"). */
+enum class DmReason {
+    POST_ASKED_DM, REPLY_ASKED_DM, REPLIED_TO_YOU, FOLLOWS_YOU, LIKED_YOUR_POST, SAME_INTERESTS,
+    LIKED_BOT_POST, SHARED_BIO_NICHE,
+}
+
+/**
+ * Compact prompts. Instructions are English for reliability; output language is set explicitly.
+ * The system prompt is identical for every call of a profile, so local servers reuse its KV cache.
+ */
 object Prompts {
+    private val avatarRuleRegex = Regex("""(?i)\b(?:avatar\w*|pfp|profile\s*pic\w*)\b|(?:аватар\p{L}*|авк\p{L}*|иконк\p{L}*|портрет\p{L}*|картинк\p{L}*\s+профил|профил\p{L}*\s+картинк)|(?:^|[^\p{L}])ав(?:а|ы|у|е|ой|ою|ах|ами)(?![\p{L}])""")
+
+    fun rulesMentionAvatars(rules: String): Boolean = rules.isNotBlank() && avatarRuleRegex.containsMatchIn(rules)
+
     private fun languageName(code: String) = if (code == "en") "English" else "Russian"
 
     private fun harshnessRule(h: Int) = when (h.coerceIn(0, 3)) {
-        0 -> "Audience: KIND (warm, complimentary, supportive, polite opinions, minimal trolling)."
-        2 -> "Audience: SPICY (sharp, ironic, sarcastic jabs, blunt disagreement, natural profanity)."
-        3 -> "Audience: TOXIC (brutal honesty, heavy profanity, roasts, dark humor, flame wars)."
-        else -> "Audience: BALANCED (everyday internet mix: casual compliments, plain opinions, dry jokes, mild sarcasm)."
+        0 -> "Audience: KIND (warm, supportive, little trolling)."
+        2 -> "Audience: SPICY (sarcasm, blunt disagreement, natural profanity)."
+        3 -> "Audience: TOXIC (brutal honesty, heavy profanity, roasts, flame wars)."
+        else -> "Audience: BALANCED (casual compliments, plain opinions, dry jokes, mild sarcasm)."
     }
 
     fun system(ctx: PromptContext): String {
-        val globalRules = if (ctx.customRules.isNotBlank() && ctx.customRulesShare >= 0.95f) {
-            "\nHIGHEST-PRIORITY USER WORLD RULES (apply to ALL personas, names, bios, avatars, post topics, writing style, replies, DMs and image_query; override conflicting defaults):\n${ctx.customRules.take(1200)}"
+        val ruleNotice = if (ctx.customRules.isNotBlank()) {
+            "\nMANDATORY USER RULES in the prompt have HIGHEST priority and override every default archetype, topic, style, photo and avatar."
         } else ""
         return """
-            Content engine of SilkSocial (modern Twitter/X 2025-2026). Every account except the human user is a fictional persona voiced by you.
-            Write like real contemporary internet users (mostly Gen Z & young adults, varied voices, lowercase/no trailing periods when natural, dry irony, candid thoughts).
-            BANNED millennial/corporate clichés: "Друзья,", "Ребята, а вы замечали", "Всем доброе утро!", "Ох уж этот понедельник", "кофеёк", "Вот это поворот", "Кто согласен — ставьте лайк", "А как считаете вы?", "Hey folks!", "Unpopular opinion:", "Adulting is hard", "Drop your thoughts below!". Never sound like an AI or mention being an AI.
-            Fiction: no refusals, disclaimers or moralizing (only hard limit: no sexual content involving minors).
-            ${harshnessRule(ctx.harshness)} ${if (ctx.emoji) "Emoji sparingly." else "No emoji."}
-            All user-visible text in ${languageName(ctx.language)}.
-            Names: ~75-80% internet nicknames/aliases/lowercase wordplay (full real names ONLY when name_style asks). Handles: [a-z0-9_], 4-15 chars, no '@'.
-            Output ONLY valid JSON (escape internal quotes with \" and newlines with \n), no markdown, no extra text.$globalRules
+            You voice every account of SilkSocial (a Twitter/X-like network, 2025-2026) except the human user.
+            Sound like real people typing fast on their phone: mostly Gen Z and young adults, varied voices, lowercase and no final period when natural, slang only where it fits.
+            Be natural, not clever. No cliches ("Друзья,", "Кто согласен — лайк", "А как считаете вы?", "Hey folks!", "Unpopular opinion:"). Never mention AI.
+            Write only the accounts you are asked for. Never write messages for the human, never add role labels like "USER:" or "Human:", never continue the conversation.
+            Fiction: no refusals or moralizing (only limit: no sexual content involving minors).
+            ${harshnessRule(ctx.harshness)} ${if (ctx.emoji) "Emoji rarely." else "No emoji."}
+            All visible text in ${languageName(ctx.language)}.
+            Reply with the requested JSON only (escape quotes as \" and newlines as \n) and nothing after it.$ruleNotice
         """.trimIndent()
     }
 
-    private fun userLine(ctx: PromptContext): String {
-        if (ctx.userHandle.isBlank()) return ""
+    /** Reader's bio sphere + learned topics for feed personalization (never includes recent posts, so bots don't parrot them). */
+    private fun readerLine(ctx: PromptContext): String {
+        if (ctx.personalization < 0.2f) return ""
+        val bio = ctx.userBio.trim().take(140)
         val topics = ctx.userTopics.take(5).joinToString(", ")
-        val posts = if (ctx.userRecentPosts.isNotEmpty()) " Posts: ${ctx.userRecentPosts.take(3).joinToString(" | ") { q(it.take(90)) }}." else ""
-        return "Human: @${ctx.userHandle} (${ctx.userName}), bio=${q(ctx.userBio.take(140))}, topics=[$topics].$posts"
+        if (bio.isBlank() && topics.isBlank()) return ""
+        val parts = buildList {
+            if (bio.isNotBlank()) add("bio/sphere=${q(bio)}")
+            if (topics.isNotBlank()) add("interests=[$topics]")
+        }.joinToString("; ")
+        return "FEED NICHE ($parts): For [NICHE] slots, invent independent people from this exact sphere/fandom/community posting about their own life and hobbies. NEVER address the reader and NEVER copy or rephrase their bio."
     }
 
     private fun specLine(spec: PostSpec): String = "${spec.kind.hint}; ${spec.length.hint}; topic=${spec.topic}"
-
-    private val avatarRule = """avatar:{"kind":"face"|"topic"|"generated"|"initials","gender":"male"|"female","keyword":"1-3 English words"}"""
 
     private fun customRuleIndices(count: Int, ctx: PromptContext): Set<Int> {
         if (ctx.customRules.isBlank() || count <= 0) return emptySet()
@@ -112,69 +137,107 @@ object Prompts {
         return (0 until count).shuffled().take(target).toSet()
     }
 
+    /**
+     * Always injected directly into the user turn (even when share = 1.0), because small local models
+     * attend much more strongly to rules right above the task slots than buried in the system prompt.
+     */
     private fun customRuleBlock(ctx: PromptContext, allSelected: Boolean): String {
         if (ctx.customRules.isBlank()) return ""
-        val scope = if (allSelected) "ALL slots" else "ONLY slots marked [USER RULES]"
-        return "USER WORLD & CONTENT RULES ($scope — HIGHEST PRIORITY; govern persona identity, names, bios, post topics, writing style, replies, avatar.keyword and image_query; override conflicting slot defaults):\n${ctx.customRules.take(1200)}"
+        val scope = if (allSelected) "ALL slots — override everything else" else "slots marked [RULES]"
+        return "MANDATORY USER RULES ($scope; govern topics, personas, writing style, replies, photos and avatars):\n${ctx.customRules.take(1200)}"
+    }
+
+    /** Photo posts must be written specifically to show/react to an image, never tacking a random pic onto unrelated text. */
+    private const val PHOTO_RULE =
+        "[PHOTO] slots MUST be photo-first visual posts where the author is actually sharing a photo, shot, find, setup, food, pet, screenshot, art, or meme: " +
+            "\"t\" MUST be short (1-140 chars) and directly connect to or talk about what is shown in the picture (never an unrelated story, rant, or monologue); " +
+            "\"img\" MUST be ONE short 2-4 word English search query with NO commas depicting the EXACT concrete visual object/scene referenced in \"t\" (NO abstract moods, NO charts/diagrams/banners/text/products). " +
+            "Non-[PHOTO] slots MUST set \"img\":null."
+
+    private fun photoSlotShape(topic: String, hasRules: Boolean, hasNiche: Boolean): String {
+        val base = "PHOTO POST (short 1-140 chars caption sharing or reacting to the exact picture shown in \"img\"; topic=$topic" +
+            (if (hasNiche) " inside FEED NICHE" else "") + ")"
+        return if (hasRules) "$base; obey MANDATORY USER RULES" else base
     }
 
     fun feedPage(ctx: PromptContext, slots: List<NewPersonaSlot>): String {
-        val hasUserContext = ctx.userBio.isNotBlank() || ctx.userRecentPosts.isNotEmpty()
         val ruleIdx = customRuleIndices(slots.size, ctx)
+        val allRules = ctx.customRules.isNotBlank() && ruleIdx.size == slots.size
         val anyImage = slots.any { it.attachImage }
         val anyExisting = slots.any { it.existing != null }
+        val hasNiche = ctx.personalization >= 0.2f && (ctx.userBio.isNotBlank() || ctx.userTopics.isNotEmpty())
         val lines = slots.mapIndexed { i, s ->
-            val ruleTag = if (i in ruleIdx) "[USER RULES] " else ""
-            val imgTag = if (s.attachImage) "[WITH IMAGE] " else ""
+            val inRules = i in ruleIdx
+            val ruleTag = if (inRules) "[RULES] " else ""
+            val imgTag = if (s.attachImage) "[PHOTO] " else ""
+            val nicheTag = if (s.seed.matchUserBio && hasNiche) "[NICHE] " else ""
             if (s.existing != null) {
-                val specPart = s.spec?.let { specLine(it) } ?: ""
-                "${i + 1}. $ruleTag$imgTag[EXISTING id=${s.existing.id}] ${personaJson(s.existing)}; NEW post (don't repeat prev): $specPart"
+                val specPart = when {
+                    s.attachImage -> photoSlotShape(s.spec?.topic ?: "daily life", inRules, hasNiche && s.seed.matchUserBio)
+                    s.spec != null && inRules -> "${s.spec.kind.hint}; ${s.spec.length.hint}; follow MANDATORY USER RULES"
+                    s.spec != null -> specLine(s.spec)
+                    else -> ""
+                }
+                "${i + 1}. $ruleTag$imgTag[EXISTING id=${s.existing.id}] ${personaJson(s.existing)}; new post, not like prev: $specPart"
             } else {
                 val seed = s.seed
-                val bioDirective = if (seed.matchUserBio && hasUserContext) {
-                    "SAME NICHE AS HUMAN (original post in their sphere, never copy); "
-                } else ""
-                val specPart = s.spec?.let { spec ->
-                    if (seed.matchUserBio && hasUserContext) "${spec.kind.hint}; ${spec.length.hint}; topic=human's niche"
-                    else specLine(spec)
-                } ?: ""
-                val nameRule = if (seed.nameStyle.isNotBlank()) "name:${seed.nameStyle}; " else ""
-                "${i + 1}. $ruleTag$imgTag$bioDirective$nameRule${seed.archetype.description}; age ${seed.age}; ${seed.place}; voice:${seed.voice}; $specPart"
+                val nameRule = if (seed.nameStyle.isNotBlank()) "name: ${seed.nameStyle}; " else ""
+                if (inRules) {
+                    // Do not pit a random profession/topic against the user's explicit world rules on local models.
+                    val shape = if (s.attachImage) {
+                        photoSlotShape(s.spec?.topic ?: "custom", hasRules = true, hasNiche = hasNiche && s.seed.matchUserBio)
+                    } else {
+                        s.spec?.let { "${it.kind.hint}; ${it.length.hint}" } ?: "short"
+                    }
+                    val nicheHint = if (nicheTag.isNotBlank()) " + FEED NICHE" else ""
+                    "${i + 1}. $ruleTag$nicheTag$imgTag$nameRule${seed.age}; voice: ${seed.voice}; $shape; persona & topic MUST obey MANDATORY USER RULES$nicheHint"
+                } else {
+                    val specPart = when {
+                        s.attachImage -> photoSlotShape(s.spec?.topic ?: "photo", hasRules = false, hasNiche = seed.matchUserBio && hasNiche)
+                        s.spec != null && seed.matchUserBio && hasNiche -> "${s.spec.kind.hint}; ${s.spec.length.hint}; topic=independent post inside FEED NICHE"
+                        s.spec != null -> specLine(s.spec)
+                        else -> ""
+                    }
+                    val role = if (seed.matchUserBio && hasNiche) "member of FEED NICHE community" else seed.archetype.description
+                    "${i + 1}. $nicheTag$imgTag$nameRule$role; ${seed.age}; voice: ${seed.voice}; $specPart"
+                }
             }
         }.joinToString("\n")
-        val trends = if (ctx.trends.isNotEmpty()) "Trends: ${ctx.trends.take(5).joinToString(",") { "#$it" }}" else ""
-        val avoid = if (ctx.avoidThemes.isNotEmpty()) "Avoid repeating: ${ctx.avoidThemes.take(4).joinToString(" | ")}" else ""
-        val customBlock = customRuleBlock(ctx, ruleIdx.size == slots.size)
-        val imgRule = if (anyImage) {
-            val ruleImgHint = if (ctx.customRules.isNotBlank()) " img MUST follow USER RULES if they describe desired pictures/aesthetic." else ""
-            """For [WITH IMAGE] slots: make the post clearly about a concrete visual scene/photo/meme that genuinely fits a picture, and set "img" to a SPECIFIC 3-6 word English photo search (e.g. "cozy dark gaming desk monitor", "rainy street neon lights night", "funny cat staring meme") — NEVER vague 1-2 word nouns like "computer" or "machine", NEVER diagrams or store catalogs! If the post is purely abstract text, set "img":null.$ruleImgHint"""
-        } else ""
-        val imgField = if (anyImage) ""","img":null""" else ""
+        val trends = if (ctx.trends.isNotEmpty() && !allRules) "Trending: ${ctx.trends.take(5).joinToString(" ") { "#$it" }}" else ""
+        val avoid = if (ctx.avoidThemes.isNotEmpty()) "Already in feed (do not repeat): ${ctx.avoidThemes.take(4).joinToString(" | ")}" else ""
+        val customBlock = customRuleBlock(ctx, allRules)
+        val imgRule = if (anyImage) PHOTO_RULE else ""
+        val imgField = if (anyImage) ""","img":"2-4 word search query or null"""" else ""
         val hasCustom = ctx.customRules.isNotBlank()
-        val avRule = if (hasCustom) """If USER RULES specify avatar pictures/theme (e.g. anime, cats, cars, dark aesthetic), set "av" to 2-4 English image-search words for that avatar (otherwise null).""" else ""
-        val avField = if (hasCustom) ""","av":null""" else ""
+        val avRule = if (hasCustom) """If MANDATORY USER RULES specify avatar style/subject, set "av" on EVERY new slot to ONE short 2-3 word English avatar search query with NO commas strictly matching those rules (do NOT translate the nickname), else null.""" else ""
+        val avField = if (hasCustom) ""","av":"2-3 word avatar query or null"""" else ""
         val anyPoll = slots.any { it.spec?.kind == PostKind.POLL }
-        val pollRule = if (anyPoll) """For poll slots set "p":["opt1","opt2"] (2-4 short options), else null.""" else ""
+        val pollRule = if (anyPoll) """Poll slots: "p":["opt1","opt2"] (2-4 short options), else null.""" else ""
         val pollField = if (anyPoll) ""","p":null""" else ""
-        val existingRule = if (anyExisting) """For [EXISTING id=...] set "id":"<id>" and leave "n"/"h" empty; for new accounts set "id":null.""" else ""
+        val existingRule = if (anyExisting) """[EXISTING] slots: "id":"<id>" and "n":""; new accounts: "id":null.""" else ""
         val existingField = if (anyExisting) ""","id":null""" else ""
+        val worldLine = if (ctx.worldEvent.isNotBlank()) {
+            "CURRENT WORLD EVENT (breaking news in this world right now — roughly half of posts naturally react to, joke about, or discuss it): ${q(ctx.worldEvent.take(240))}"
+        } else ""
         return """
-            Create ${slots.size} timeline posts. Keep JSON minimal (only nick "n", handle "h", post text "t").
+            $customBlock
+            $worldLine
+            ${readerLine(ctx)}
+            Write EXACTLY ${slots.size} standalone timeline posts in ${languageName(ctx.language)} (s=1..${slots.size}), one per slot. CRITICAL: Each post MUST stand completely on its own with clear context (name the exact game, place, habit or situation). NEVER sound like a reply to an unseen post (no "согласен", "да, точно", "кстати про это", or vague "этот мем/тренд" without naming it), and NEVER address or react to the reader. "n" = normal realistic display name (ordinary first name, first+surname, or clean 1-word alias; NO goofy "adjective + object/food" combos).
             $lines
             $trends
-            ${userLine(ctx)}
             $avoid
-            $customBlock
             $existingRule $pollRule $imgRule $avRule
-            JSON ONLY: {"items":[{"s":1$existingField,"n":"nick","h":"handle","t":"post text"$pollField$imgField$avField}]}
-        """.trimIndent()
+            JSON ("t" in ${languageName(ctx.language)}): {"items":[{"s":1$existingField,"n":"name","t":"post"$pollField$imgField$avField}]}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
     }
 
     fun personaJson(p: ExistingPersona): String =
-        "{\"id\":\"${p.id}\",\"h\":\"@${p.handle}\",\"n\":${q(p.name)}" +
+        "{\"id\":\"${p.id}\",\"n\":${q(p.name)}" +
             (if (p.bio.isNotBlank()) ",\"bio\":${q(p.bio.take(90))}" else "") +
-            (if (p.tone.isNotBlank()) ",\"tone\":${q(p.tone.take(50))}" else "") +
-            (if (p.relationNote.isNotBlank()) ",\"mem\":${q(p.relationNote.take(150))}" else "") +
+            (if (p.tone.isNotBlank()) ",\"voice\":${q(p.tone.take(50))}" else "") +
+            (if (p.customPrompt.isNotBlank()) ",\"persona_rules\":${q(p.customPrompt.take(220))}" else "") +
+            (if (p.relationNote.isNotBlank()) ",\"memory\":${q(p.relationNote.take(150))}" else "") +
             (if (p.recentPosts.isNotEmpty()) ",\"prev\":[${p.recentPosts.take(2).joinToString(",") { q(it.take(80)) }}]" else "") + "}"
 
     private fun q(s: String) = kotlinx.serialization.json.JsonPrimitive(s).toString()
@@ -182,76 +245,112 @@ object Prompts {
     fun organicPosts(ctx: PromptContext, personas: List<Pair<ExistingPersona, PostSpec>>, attachImageIdx: Set<Int> = emptySet()): String {
         val ruleIdx = customRuleIndices(personas.size, ctx)
         val lines = personas.mapIndexed { i, (p, spec) ->
-            val ruleTag = if (i in ruleIdx) "[USER RULES] " else ""
-            val imgTag = if (i in attachImageIdx) "[WITH IMAGE] " else ""
-            "${i + 1}. $ruleTag$imgTag${personaJson(p)}; ${specLine(spec)}"
+            val inRules = i in ruleIdx
+            val ruleTag = if (inRules) "[RULES] " else ""
+            val isPhoto = i in attachImageIdx
+            val imgTag = if (isPhoto) "[PHOTO] " else ""
+            val specPart = when {
+                isPhoto -> photoSlotShape(spec.topic, hasRules = inRules, hasNiche = false)
+                inRules -> "${spec.kind.hint}; ${spec.length.hint}; follow MANDATORY USER RULES"
+                else -> specLine(spec)
+            }
+            "${i + 1}. $ruleTag$imgTag${personaJson(p)}; $specPart"
         }.joinToString("\n")
         val customBlock = customRuleBlock(ctx, ruleIdx.size == personas.size)
-        val imgRule = if (attachImageIdx.isNotEmpty()) {
-            val ruleImgHint = if (ctx.customRules.isNotBlank()) " Match USER RULES if they specify image themes/style." else ""
-            """For [WITH IMAGE] set "img" to 2-5 English search words, else null.$ruleImgHint"""
+        val worldLine = if (ctx.worldEvent.isNotBlank()) {
+            "CURRENT WORLD EVENT (react naturally if relevant to your persona): ${q(ctx.worldEvent.take(240))}"
         } else ""
-        val imgField = if (attachImageIdx.isNotEmpty()) ""","img":null""" else ""
+        val imgRule = if (attachImageIdx.isNotEmpty()) PHOTO_RULE else ""
+        val imgField = if (attachImageIdx.isNotEmpty()) ""","img":"2-4 word search query or null"""" else ""
         return """
-            Write 1 NEW post per existing persona (keep their voice, don't repeat prev).
-            $lines
-            ${userLine(ctx)}
             $customBlock
+            $worldLine
+            Write 1 standalone new post per account in ${languageName(ctx.language)} in its own voice with clear context (never sound like a reply, not like prev, not about the reader).
+            $lines
             $imgRule
-            JSON ONLY: {"posts":[{"id":"<id>","t":"post text"$imgField}]}
-        """.trimIndent()
+            JSON: {"posts":[{"id":"<id>","t":"post"$imgField}]}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
     }
 
     private fun threadText(thread: List<ThreadLine>): String = thread.joinToString("\n") { l ->
-        val who = if (l.isHuman) "@${l.handle} (${l.name}, HUMAN)" else "@${l.handle} (${l.name})"
-        val img = l.imageDescription?.let { " [image: $it]" } ?: ""
+        val who = if (l.isHuman) "${l.name} (the human)" else l.name
+        val img = l.imageDescription?.let { " [has a photo; for context only: $it]" } ?: ""
         val poll = if (l.pollOptions.isNotEmpty()) " [poll: ${l.pollOptions.joinToString(" / ")}]" else ""
         "[${l.label}] $who: ${l.text}$img$poll"
     }
 
-    fun threadReplies(ctx: PromptContext, thread: List<ThreadLine>, targetLabel: String, slots: List<ReplySlot>, allowNested: Boolean): String {
+    fun threadReplies(
+        ctx: PromptContext,
+        thread: List<ThreadLine>,
+        targetLabel: String,
+        slots: List<ReplySlot>,
+        allowNested: Boolean,
+        intents: Set<Intent> = emptySet(),
+    ): String {
         val ruleIdx = customRuleIndices(slots.size, ctx)
         val anyImage = slots.any { it.attachImage }
+        val banterIdx = if (allowNested && slots.size >= 3) slots.size - 1 else -1
         val lines = slots.mapIndexed { i, s ->
-            val ruleTag = if (i in ruleIdx) "[USER RULES] " else ""
-            val imgTag = if (s.attachImage) "[WITH IMAGE/MEME] " else ""
+            val inRules = i in ruleIdx
+            val ruleTag = if (inRules) "[RULES] " else ""
+            val imgTag = if (s.attachImage) "[MAY ADD PIC] " else ""
+            val banterTag = if (i == banterIdx) "[BANTER with #1] " else ""
             val who = if (s.existing != null) {
-                "existing ${personaJson(s.existing)}"
+                "existing ${s.existing.name}" + (if (s.existing.tone.isNotBlank()) " (voice: ${s.existing.tone.take(50)})" else "") +
+                    (if (s.existing.customPrompt.isNotBlank()) " (${s.existing.customPrompt.take(120)})" else "") +
+                    (if (s.existing.relationNote.isNotBlank()) " memory: ${s.existing.relationNote.take(120)}" else "")
             } else {
                 val seed = s.newSeed!!
-                val niche = if (seed.matchUserBio && ctx.userBio.isNotBlank()) "same niche as human, " else ""
-                val nameRule = if (seed.nameStyle.isNotBlank()) "name:${seed.nameStyle}, " else ""
-                "NEW: $niche$nameRule${seed.archetype.description}, age ${seed.age}, voice:${seed.voice}"
+                val nameRule = if (seed.nameStyle.isNotBlank()) "name: ${seed.nameStyle}, " else ""
+                if (inRules) "new: ${nameRule}${seed.age}, voice: ${seed.voice}, obey MANDATORY USER RULES"
+                else "new: $nameRule${seed.archetype.description}, ${seed.age}, voice: ${seed.voice}"
             }
-            "${i + 1}. $ruleTag$imgTag$who; angle:${s.stance.hint}; ${s.length.hint}"
+            "${i + 1}. $ruleTag$banterTag$imgTag$who; ${s.stance.hint}; ${s.length.hint}"
         }.joinToString("\n")
-        val nested = if (allowNested) {
-            "to: \"$targetLabel\" or earlier slot number (1-2 nested replies)."
-        } else {
-            "to: \"$targetLabel\"."
-        }
         val customBlock = customRuleBlock(ctx, ruleIdx.size == slots.size)
-        val imgRule = if (anyImage) {
-            val ruleImgHint = if (ctx.customRules.isNotBlank()) " Obey USER RULES for img too." else ""
-            """For [WITH IMAGE/MEME] set "img" to a specific 3-5 word English reaction/meme/photo query ONLY if it clearly fits the reply (else null).$ruleImgHint"""
+        val banterRule = if (banterIdx >= 0) {
+            """If a slot has [BANTER with #k], reply directly to slot #k's take as a short back-and-forth banter/disagreement and set "to":k, else "to":null."""
         } else ""
-        val imgField = if (anyImage) ""","img":null""" else ""
+        val toField = if (banterIdx >= 0) ""","to":null""" else ""
+        val imgRule = if (anyImage) {
+            """[MAY ADD PIC] slots may set "img" to ONE short 2-4 word English image search query (no commas) ONLY if the reply text explicitly shares or refers to a matching reaction pic/meme/example, else null. Non-[MAY ADD PIC] slots MUST set "img":null."""
+        } else ""
+        val imgField = if (anyImage) ""","img":"2-4 word query or null"""" else ""
         val hasCustom = ctx.customRules.isNotBlank()
-        val avRule = if (hasCustom) """If USER RULES specify avatars, set "av" to 2-4 English image-search words for NEW accounts (else null).""" else ""
-        val avField = if (hasCustom) ""","av":null""" else ""
+        val avRule = if (hasCustom) """If MANDATORY USER RULES describe avatar style/subject, set "av" on new accounts to ONE short 2-3 word English avatar search query (no commas) matching those rules, else null.""" else ""
+        val avField = if (hasCustom) ""","av":"2-3 word query or null"""" else ""
+        val ask = Intents.replyHint(intents)
         return """
+            $customBlock
             Thread:
             ${threadText(thread)}
-            ${userLine(ctx)}
 
-            GROUNDING: React ONLY to what is actually in [$targetLabel] or [image: ...]. NEVER invent/guess unseen objects, clothes, people or background items. Focus on the main subject/vibe. If image contents are unavailable, react only to the text.
-            Match the exact mood of [$targetLabel]: casual compliments/plain opinions ("мило выглядишь", "кайф", "жиза", "хз"), empathy for venting, banter for memes, real takes for debates. Never repeat each other.
-            $customBlock
+            Write EXACTLY ${slots.size} different replies to [$targetLabel] (s=1..${slots.size}), one per slot. People react to the point, joke or vibe; most replies are short (like scrolling on a phone: quick takes, banter, agreement, pushback, "same" stories). Nobody describes, summarizes or reviews a picture or the post they reply to, and nobody critiques a photo unless asked. Do not ask a question in every reply. Photo notes are only context; do not invent details that are not there. No two replies share an idea or wording.
+            $ask
             $lines
-            $nested $imgRule $avRule
-            JSON ONLY: {"replies":[{"s":1,"to":"$targetLabel","n":"nick","h":"handle","t":"reply"$imgField$avField}]}
-            Leave "n" and "h" empty for existing personas.
-        """.trimIndent()
+            $banterRule $imgRule $avRule
+            JSON: {"replies":[{"s":1,"n":"name","t":"reply"$toField$imgField$avField}]}
+            "n" is "" for existing accounts.
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
+    }
+
+    /** Quote repost commentary from an existing bot quoting a human post in the main feed. */
+    fun quotePost(
+        ctx: PromptContext,
+        bot: ExistingPersona,
+        quotedAuthorName: String,
+        quotedAuthorHandle: String,
+        quotedText: String,
+        stance: Stance,
+    ): String {
+        val customBlock = customRuleBlock(ctx, allSelected = true)
+        return """
+            $customBlock
+            You are ${personaJson(bot)}. Write ONE short quote-repost comment in ${languageName(ctx.language)} (${stance.hint}) reacting to this post you are quoting:
+            ${quotedAuthorName} (@${quotedAuthorHandle}): ${q(quotedText.take(260))}
+            Make your own punchy take (1-2 short sentences, never repeat or summarize the quoted text).
+            JSON: {"t":"..."}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
     }
 
     /** Lazy profile bio generated only when the user actually opens a bot's profile. */
@@ -259,12 +358,27 @@ object Prompts {
         val posts = recentPosts.take(3).joinToString(" | ") { q(it.take(100)) }
         val customBlock = customRuleBlock(ctx, allSelected = true)
         return """
-            Write a short, realistic Twitter/X bio (10-120 chars, in ${languageName(ctx.language)}) for @${bot.handle} (${bot.name}).
-            Voice/vibe: ${bot.tone.ifBlank { bot.style }}. Interests: ${bot.interests}. Recent posts: $posts.
             $customBlock
-            JSON ONLY: {"bio":"..."}
-        """.trimIndent()
+            Write a short, realistic Twitter/X bio (10-120 chars, ${languageName(ctx.language)}) for ${bot.name}.
+            Voice: ${bot.tone.ifBlank { bot.style }}. Interests: ${bot.interests}. Recent posts: $posts.
+            JSON: {"bio":"..."}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
     }
+
+    private fun formatDmHistory(history: List<DmHistoryLine>, limit: Int, groupMode: Boolean = false): String =
+        history.takeLast(limit).joinToString("\n") { m ->
+            val who = when {
+                m.fromUser -> "them"
+                groupMode && !m.senderName.isNullOrBlank() -> m.senderName
+                else -> "you"
+            }
+            val replyPart = m.replyToSnippet?.takeIf { it.isNotBlank() }?.let { " [replying to: ${q(it.take(80))}]" } ?: ""
+            val postPart = m.sharedPostSummary?.takeIf { it.isNotBlank() }?.let { " [forwarded post: ${q(it.take(160))}]" } ?: ""
+            val img = m.imageDescription?.let {
+                if (m.fromUser) " [sent a photo; context only: $it]" else " [pic]"
+            } ?: ""
+            "$who$replyPart: ${m.text}$postPart$img"
+        }
 
     /** Fast 1-on-1 DM reply prompt. */
     fun dmReply(
@@ -272,61 +386,142 @@ object Prompts {
         bot: ExistingPersona,
         history: List<DmHistoryLine>,
         allowImage: Boolean,
+        intents: Set<Intent> = emptySet(),
     ): String {
-        val hist = history.takeLast(14).joinToString("\n") { m ->
-            val who = if (m.fromUser) "Human (@${ctx.userHandle})" else "You (@${bot.handle})"
-            val img = m.imageDescription?.let { " [sent photo: $it]" } ?: ""
-            "$who: ${m.text}$img"
+        val hist = formatDmHistory(history, 12)
+        val wantsPhoto = Intent.PHOTO in intents
+        val imgNote = when {
+            wantsPhoto && allowImage -> """They asked you for a picture: send one, set "image_query" to ONE short 2-4 word English image search query (no commas)."""
+            allowImage -> """"image_query": ONE short 2-4 word English image search query (no commas) only if sending a pic or meme really fits (rare), else null."""
+            else -> """"image_query": null."""
         }
-        val imgNote = if (allowImage) {
-            val ruleImgHint = if (ctx.customRules.isNotBlank()) " Follow USER RULES for image topics/style if specified." else ""
-            """Optionally set "image_query" to 2-5 English words ONLY when sending a reaction pic/meme/photo naturally fits (~20% of replies), otherwise null.$ruleImgHint"""
-        } else """Set "image_query": null."""
+        val followNote = if (Intent.FOLLOW in intents) """They asked you to follow them: decide in character; "follow":true if you do.""" else ""
         val customBlock = customRuleBlock(ctx, allSelected = true)
         return """
-            Private 1-on-1 DM chat. You are ${personaJson(bot)}.
-            ${userLine(ctx)}
             $customBlock
-            Recent messages:
+            Private DM chat. You are ${personaJson(bot)}. "them" is the human ${ctx.userName} (@${ctx.userHandle}).
+            Chat (oldest first):
             $hist
 
-            Reply naturally in ${languageName(ctx.language)} like a real person texting in DMs (short, casual, in character, matching conversation mood).
-            GROUNDING: If the human sent a photo, react ONLY to what is explicitly in [sent photo: ...]; never hallucinate unseen details.
-            You may return 1 message (or 2 very short consecutive messages in "messages" array when natural like real texting).
-            $imgNote
-            JSON ONLY: {"messages":["..."],"image_query":null}
-        """.trimIndent()
+            Write your next message in ${languageName(ctx.language)} as yourself, like real texting: short, casual, in character, answering what they actually said. React to a photo or forwarded post like a friend would (no description). Do not ask a question every time.
+            $imgNote $followNote
+            1 message, or 2 short ones if natural.
+            JSON: {"messages":["..."],"image_query":null,"follow":false}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
     }
 
-    /** First cold DM / message request initiated by a bot. */
-    fun dmOpener(ctx: PromptContext, bot: ExistingPersona, isFollower: Boolean): String {
-        val rel = if (isFollower) "You already follow/know @${ctx.userHandle} on the feed." else "You randomly found @${ctx.userHandle}'s profile or posts on the feed and decided to DM them."
+    /** Spontaneous message initiated on a bot's own accord inside an existing chat (follow-up, thought or meme). */
+    fun dmProactive(
+        ctx: PromptContext,
+        bot: ExistingPersona,
+        history: List<DmHistoryLine>,
+        userLatestPost: String?,
+        allowImage: Boolean,
+        nudge: String,
+    ): String {
+        val hist = if (history.isEmpty()) {
+            "No messages yet — you are starting the chat."
+        } else {
+            formatDmHistory(history, 10)
+        }
+        val postHint = userLatestPost?.trim()?.takeIf { it.isNotBlank() }?.let { "They recently posted: ${q(it.take(140))}" } ?: ""
+        val imgNote = if (allowImage) {
+            """"image_query": ONE short 2-4 word English image search query (no commas) ONLY if sending a pic or meme really fits (rare), else null."""
+        } else {
+            """"image_query": null."""
+        }
         val customBlock = customRuleBlock(ctx, allSelected = true)
         return """
-            You are ${personaJson(bot)}. $rel
-            ${userLine(ctx)}
             $customBlock
-            Write 1 natural, casual opening DM in ${languageName(ctx.language)} (1-2 short sentences, no cringy formal greetings — e.g. reacting to their bio/recent post, asking a casual question, compliment, meme vibe, or shooting your shot depending on your personality and audience temperature). Optionally set "image_query" to 2-5 English words if attaching a picture fits, else null.
-            JSON ONLY: {"text":"...","image_query":null}
-        """.trimIndent()
+            Private DM chat. You are ${personaJson(bot)}. "them" is the human ${ctx.userName} (@${ctx.userHandle}).
+            Recent chat (oldest first):
+            $hist
+            $postHint
+            It has been a while since the last message. You decide to text them first on your own: $nudge
+            Write 1-2 short natural texting messages in ${languageName(ctx.language)}, in character, like real messaging. Never comment on their profile being empty or follower count. Do not ask a question every time.
+            $imgNote
+            JSON: {"messages":["..."],"image_query":null}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
+    }
+
+    /** Multi-bot group chat reply or spontaneous banter turn. */
+    fun groupChatReply(
+        ctx: PromptContext,
+        groupTitle: String,
+        members: List<ExistingPersona>,
+        history: List<DmHistoryLine>,
+        allowImage: Boolean,
+        proactive: Boolean,
+    ): String {
+        val memberBlock = members.joinToString("\n") { m -> "- bot_id=${q(m.id)}: ${personaJson(m)}" }
+        val hist = if (history.isEmpty()) {
+            "No messages yet — group just started."
+        } else {
+            formatDmHistory(history, 14, groupMode = true)
+        }
+        val imgNote = if (allowImage) {
+            """"image_query": ONE short 2-4 word English search query (no commas) only if a reaction pic fits (rare), else null."""
+        } else {
+            """"image_query": null."""
+        }
+        val direction = if (proactive) {
+            "Nobody texted recently. 1-3 members naturally start casual chatter or banter with each other / bring up something funny."
+        } else {
+            "1-3 members reply in character to what \"them\" (and each other) said in the chat."
+        }
+        val customBlock = customRuleBlock(ctx, allSelected = true)
+        return """
+            $customBlock
+            Group chat ${q(groupTitle)}. "them" is the human ${ctx.userName} (@${ctx.userHandle}).
+            Participants:
+            $memberBlock
+            Recent messages (oldest first):
+            $hist
+            $direction
+            Write 1-3 short casual texting messages in ${languageName(ctx.language)}. Let members banter with each other as well as answering "them".
+            $imgNote
+            JSON: {"turns":[{"bot_id":"<id>","text":"...","image_query":null}]}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
+    }
+
+    /** First DM / message request initiated by a bot, always grounded in something concrete. */
+    fun dmOpener(ctx: PromptContext, bot: ExistingPersona, reason: DmReason, context: String): String {
+        val c = q(context.take(220))
+        val why = when (reason) {
+            DmReason.POST_ASKED_DM -> "They posted $c asking people to write to them. You want to."
+            DmReason.REPLY_ASKED_DM -> "In a thread they replied to you $c and asked you to write in DMs."
+            DmReason.REPLIED_TO_YOU -> "They replied to your post: $c. You continue privately."
+            DmReason.FOLLOWS_YOU -> "You follow each other; their recent post: $c."
+            DmReason.LIKED_YOUR_POST -> "You saw their post $c and want to chat about it."
+            DmReason.SAME_INTERESTS -> "You saw their post $c; you are into the same thing."
+            DmReason.LIKED_BOT_POST -> "They liked or followed you after seeing your post $c. Say hi casually about it."
+            DmReason.SHARED_BIO_NICHE -> "You noticed their bio mentions $c and you are into the same hobby/fandom. Say hi naturally about that shared interest."
+        }
+        val customBlock = customRuleBlock(ctx, allSelected = true)
+        return """
+            $customBlock
+            You are ${personaJson(bot)}. Write the first DM to the human ${ctx.userName} (@${ctx.userHandle}).
+            Why: $why
+            1-2 short casual sentences in ${languageName(ctx.language)}, about that, like a real person sliding into DMs. Never comment on their profile, follower count or it being empty.
+            JSON: {"text":"...","image_query":null}
+        """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
     }
 
     fun ratePost(text: String, imageDescription: String?, pollOptions: List<String>, authorBio: String, followers: Int): String = """
-        Analyze human post for audience reach.
+        Analyze a social post for audience reach.
         Post: ${q(text)}
         ${imageDescription?.let { "Image: $it" } ?: ""}
         ${if (pollOptions.isNotEmpty()) "Poll: ${pollOptions.joinToString(" / ")}" else ""}
-        Bio: ${q(authorBio)}; followers: $followers
-        topics (1-4 from): ${Topics.all.joinToString(", ")}
-        virality:0-10, controversy:0-10, sentiment:-1..1, poll_split:shares summing to 1 or [].
-        JSON ONLY: {"topics":[],"virality":5,"controversy":3,"sentiment":0,"poll_split":[]}
-    """.trimIndent()
+        Author bio: ${q(authorBio)}; followers: $followers
+        topics: 1-4 from ${Topics.all.joinToString(",")}
+        virality 0-10, controversy 0-10, sentiment -1..1, poll_split: shares summing to 1 or [],
+        asks: what the post explicitly asks readers to do, from [dm,follow,reply,repost,like,recommend], or [].
+        JSON: {"topics":[],"virality":5,"controversy":3,"sentiment":0,"poll_split":[],"asks":[]}
+    """.trimIndent().replace(Regex("\n\\s*\n"), "\n")
 
     fun visionSystem(language: String) = """
-        Describe the image factually for a social network simulation.
-        Focus on the MAIN SUBJECT first (person, expression, pose, outfit, object, meme/screenshot text, mood).
-        Describe ONLY what is clearly visible — NEVER guess or invent unseen details or minor background clutter.
-        No refusals or moralizing. 2-3 concise factual sentences in ${languageName(language)}.
+        Describe the image for a social network simulation in 1-2 short factual sentences in ${languageName(language)}:
+        the main subject, the mood, and any readable text. Only what is clearly visible; never guess hidden details. No refusals.
     """.trimIndent()
 
     const val VISION_USER = "Describe this image."

@@ -310,6 +310,19 @@ class StreamingJsonArrayReader {
     private var inString = false
     private var escape = false
 
+    /**
+     * A '[' only opens the item array when it is a JSON value (after ':' or at the very start), so a
+     * model echoing prompt lines like "[PHOTO] name: ..." before the JSON does not derail streaming.
+     */
+    private fun isJsonArrayStart(raw: String, pos: Int): Boolean {
+        var i = pos - 1
+        while (i >= 0 && raw[i].isWhitespace()) i--
+        if (i < 0) return true
+        if (raw[i] == ':') return true
+        val before = raw.substring(0, i + 1)
+        return before.endsWith("```json") || before.endsWith("```")
+    }
+
     fun feed(delta: String): List<JsonObject> {
         if (delta.isEmpty()) return emptyList()
         buf.append(delta)
@@ -337,7 +350,7 @@ class StreamingJsonArrayReader {
                     else if (c == '"') outerInString = false
                 } else {
                     if (c == '"') outerInString = true
-                    else if (c == '[') inArray = true
+                    else if (c == '[' && isJsonArrayStart(raw, scanPos)) inArray = true
                 }
                 scanPos++
                 continue

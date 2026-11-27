@@ -42,6 +42,8 @@ class TaskQueue(private val dao: TaskDao) {
 
     suspend fun exists(key: String) = dao.exists(key)
 
+    suspend fun existsPrefix(prefix: String) = dao.existsPrefix(prefix)
+
     fun wake() { signal.trySend(Unit) }
 
     suspend fun resetRunning() = dao.resetRunning()

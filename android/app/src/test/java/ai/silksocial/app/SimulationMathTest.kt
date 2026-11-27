@@ -141,21 +141,76 @@ class SimulationMathTest {
         val slots = seeds.map { ai.silksocial.app.ai.NewPersonaSlot(it, null) }
         val feedPrompt = ai.silksocial.app.ai.Prompts.feedPage(ctx, slots)
         assertTrue(feedPrompt.contains("пишите коротко и без точек"))
-        assertEquals(2, feedPrompt.lines().count { it.trimStart().firstOrNull()?.isDigit() == true && it.contains("[USER RULES]") })
+        assertEquals(2, feedPrompt.lines().count { it.trimStart().firstOrNull()?.isDigit() == true && it.contains("[RULES]") })
 
         val replySlots = seeds.map { ai.silksocial.app.ai.ReplySlot(null, it, ai.silksocial.app.sim.Stance.CASUAL_OPINION, ai.silksocial.app.sim.Length.SHORT, attachImage = true) }
-        val thread = listOf(ai.silksocial.app.ai.ThreadLine("P1", "me", "Me", true, "гуляю", "image attached, visual contents unavailable"))
+        val thread = listOf(ai.silksocial.app.ai.ThreadLine("P1", "me", "Me", true, "гуляю", "a park at sunset"))
         val replyPrompt = ai.silksocial.app.ai.Prompts.threadReplies(ctx, thread, "P1", replySlots, false)
-        assertTrue(replyPrompt.contains("NEVER invent"))
+        assertTrue(replyPrompt.contains("do not invent", ignoreCase = true))
+        assertTrue(replyPrompt.contains("Nobody describes", ignoreCase = true))
         assertTrue(replyPrompt.contains("пишите коротко и без точек"))
         assertTrue(replyPrompt.contains("\"img\""))
 
-        // Global rules (share = 1.0) also apply to system prompt, DM replies, and DM openers.
+        // Global rules (share = 1.0) are injected directly into every user prompt (critical for small local models)
+        // with a short priority notice in the system prompt and no conflicting random professions on [RULES] slots.
         val globalCtx = ctx.copy(customRulesShare = 1.0f)
-        assertTrue(ai.silksocial.app.ai.Prompts.system(globalCtx).contains("пишите коротко и без точек"))
+        val sysPrompt = ai.silksocial.app.ai.Prompts.system(globalCtx)
+        assertTrue(sysPrompt.contains("MANDATORY USER RULES"))
+        // System prompt must NOT prime feed generation with reply-specific wording.
+        assertFalse(sysPrompt.contains("most replies are short"))
+        val globalFeed = ai.silksocial.app.ai.Prompts.feedPage(globalCtx, slots)
+        assertTrue(globalFeed.contains("пишите коротко и без точек"))
+        assertTrue(globalFeed.contains("persona & topic MUST obey MANDATORY USER RULES"))
+        assertTrue(globalFeed.contains("standalone timeline posts"))
+        assertTrue(globalFeed.contains("NEVER sound like a reply"))
+        assertTrue(globalFeed.contains("NO commas"))
+        assertEquals(4, globalFeed.lines().count { it.trimStart().firstOrNull()?.isDigit() == true && it.contains("[RULES]") })
         val bot = ai.silksocial.app.ai.ExistingPersona("b1", "neo", "Neo", "bio", "dry", "calm", "tech")
-        assertTrue(ai.silksocial.app.ai.Prompts.dmReply(globalCtx, bot, emptyList(), allowImage = true).contains("пишите коротко и без точек"))
-        assertTrue(ai.silksocial.app.ai.Prompts.dmOpener(globalCtx, bot, isFollower = false).contains("пишите коротко и без точек"))
+        val opener = ai.silksocial.app.ai.Prompts.dmOpener(globalCtx, bot, ai.silksocial.app.ai.DmReason.POST_ASKED_DM, "пишите мне в лс")
+        assertTrue(opener.contains("пишите коротко и без точек"))
+        assertTrue(opener.contains("пишите мне в лс"))
+        assertTrue(opener.contains("Never comment on their profile"))
+        val dm = ai.silksocial.app.ai.Prompts.dmReply(globalCtx, bot, listOf(ai.silksocial.app.ai.DmHistoryLine(true, "привет")), allowImage = false)
+        assertTrue(dm.contains("пишите коротко и без точек"))
+
+        val proactive = ai.silksocial.app.ai.Prompts.dmProactive(
+            ctx = globalCtx,
+            bot = bot,
+            history = listOf(ai.silksocial.app.ai.DmHistoryLine(true, "прошел игру вчера")),
+            userLatestPost = "устал на работе",
+            allowImage = true,
+            nudge = "continue earlier chat",
+        )
+        assertTrue(proactive.contains("пишите коротко и без точек"))
+        assertTrue(proactive.contains("прошел игру вчера"))
+        assertTrue(proactive.contains("устал на работе"))
+        assertTrue(proactive.contains("Never comment on their profile"))
+    }
+
+    @Test
+    fun feedPromptsPersonalizeFromBioWithoutQuotingHumansPosts() {
+        val ctx = ai.silksocial.app.ai.PromptContext(
+            language = "ru", harshness = 1, emoji = false, userName = "Котик", userHandle = "kot",
+            userBio = "люблю клавиатуры", userTopics = listOf("tech", "games"),
+            userRecentPosts = listOf("купил новую клаву с белыми кейкапами"),
+            personalization = 0.8f,
+        )
+        val seeds = ai.silksocial.app.sim.Archetypes.pick(4, Random(3), "ru", listOf("tech"), 0.8f, hasUserBio = true)
+        val prompt = ai.silksocial.app.ai.Prompts.feedPage(ctx, seeds.map { ai.silksocial.app.ai.NewPersonaSlot(it, null) })
+        assertFalse(prompt.contains("купил новую клаву"))
+        assertTrue(prompt.contains("FEED NICHE"))
+        assertTrue(prompt.contains("люблю клавиатуры"))
+        assertTrue(prompt.contains("[NICHE]"))
+        assertFalse(prompt.contains("\"h\""))
+        assertTrue(ai.silksocial.app.ai.Prompts.system(ctx).contains("Never write messages for the human"))
+
+        // With personalization turned off, neither bio nor niche slots appear.
+        val unpersonalized = ctx.copy(personalization = 0f)
+        val plainSeeds = ai.silksocial.app.sim.Archetypes.pick(4, Random(3), "ru", listOf("tech"), 0f, hasUserBio = true)
+        val plainPrompt = ai.silksocial.app.ai.Prompts.feedPage(unpersonalized, plainSeeds.map { ai.silksocial.app.ai.NewPersonaSlot(it, null) })
+        assertFalse(plainPrompt.contains("FEED NICHE"))
+        assertFalse(plainPrompt.contains("люблю клавиатуры"))
+        assertFalse(plainPrompt.contains("[NICHE]"))
     }
 
     @Test

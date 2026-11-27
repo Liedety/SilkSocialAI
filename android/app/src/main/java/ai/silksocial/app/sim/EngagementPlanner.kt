@@ -98,6 +98,20 @@ object EngagementPlanner {
         return ReachPlan(views, likes, reposts, replies, newFollowers, votes, aiReplies, duration, curve, viral)
     }
 
+    /** Readers respond to explicit calls to action: "follow me" brings follows, "repost" reposts, questions replies. */
+    fun applyIntents(plan: ReachPlan, intents: Set<Intent>, maxAiReplies: Int): ReachPlan {
+        if (intents.isEmpty()) return plan
+        var p = plan
+        if (Intent.FOLLOW in intents) p = p.copy(followers = (p.followers * 1.8).roundToInt() + 1)
+        if (Intent.REPOST in intents) p = p.copy(reposts = (p.reposts * 1.8).roundToInt() + 1)
+        if (Intent.LIKE in intents) p = p.copy(likes = (p.likes * 1.3).roundToInt())
+        if (Intent.REPLY in intents || Intent.RECOMMEND in intents || Intent.DM in intents) {
+            val replies = (p.replies * 1.4).roundToInt() + 1
+            p = p.copy(replies = replies, aiReplies = replies.coerceAtMost(maxAiReplies))
+        }
+        return p
+    }
+
     /** Cumulative share (0..1) delivered by time [t] of total [duration]. */
     fun progress(curve: Int, t: Long, duration: Long): Double {
         if (duration <= 0 || t >= duration) return 1.0

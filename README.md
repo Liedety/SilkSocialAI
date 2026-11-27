@@ -13,23 +13,24 @@ A local-first native Android (Kotlin + Jetpack Compose) social network simulator
 SilkSocialAI works with:
 - **Local PC Server:** Built-in **SilkSocial Hub** (`server/`) with one-click setup and QR code pairing, plus Ollama, LM Studio, KoboldCpp, vLLM, or any OpenAI-compatible server.
 - **Cloud APIs:** OpenRouter, OpenAI, Anthropic, Google Gemini / Gemma, DeepSeek, Groq, Mistral, xAI, Together AI, or any custom OpenAI-compatible endpoint (with separate Text and Vision model selection).
+- **Hybrid Per-Task Routing:** Independently assign feed generation, replies, DMs, Vision, or bot bios to either your Cloud API or your Local PC Server.
 
 ---
 
 ## Features
 
-- **SilkSocial Hub (`server/`):** Standalone PC server (Windows, Linux, macOS) on port `8095` with automated Python/uv and inference engine setup (CUDA, Metal, CPU), hardware-aware Hugging Face GGUF model search (including uncensored / abliterated filter), resumable downloads, `mmproj` Vision pairing, smart Wi-Fi adapter selection, and a monochrome web dashboard with QR code pairing (`/api/pair`).
-- **Living AI Feed & Dynamic Personas:** Scroll an infinite feed populated by recurring AI personas and fresh newcomers. Personas you interact with (like, reply, repost, follow, DM) are permanently saved, remember interactions, and keep posting organically, while ultra-lean JSON and lazy profile bio generation minimize token usage and speed up streaming.
-- **Direct Messages & Chat Requests:** Dedicated DM tab next to Notifications with Chats and Requests sections. Start a chat with any bot from its profile or search, send text, photos (analyzed via Vision), and animated GIFs, watch realistic typing indicators, and receive cold message requests from random bots (Accept or Delete) with configurable frequency and instant/human-like reply timing.
-- **Internet Photos, Avatars & GIFs:** Bots attach on-topic photos and reactions from open internet sources without API keys (auto search, Openverse, Wikimedia, plus optional custom domain lists), generate custom avatars when instructed by your rules, and users can attach photos, polls, or animated GIFs from the built-in GIF picker or device gallery.
-- **Global World & Content Rules:** Define custom rules that govern the entire network — how bots write, what topics they cover, what photos they attach, how they reply in threads and DMs, and what avatars they use.
-- **Multi-Account Isolation & Promotion Engine:** Create, switch between, or delete multiple completely isolated profiles (each with its own bots, feed, trends, DMs, and saved settings). Analyze and promote your posts over time via Fast Decay or Slow Burn reach curves, configurable audience temperature, virality, popularity, background WorkManager / Foreground Service modes, and free-model rate-limit pacing.
-- **100% Local & Private:** Profiles, bots, posts, DMs, media, and encrypted API keys stay directly on your device (Room + DataStore + EncryptedSharedPreferences).
-- **Minimalist Monochrome UI & Bilingual Support:** Pure black `#000000` OLED canvas, `#FFFFFF` / `#8B8B8B` typography (Inter), `0.5 dp` `#242424` dividers, Lucide vector icons, swipeable tabs with smooth transitions, zero highlights or color clutter, and full English / Russian localization.
+- **SilkSocial Hub (`server/`):** Standalone PC server (Windows, Linux, macOS) on port `8095` with automated Python/uv and GPU-first inference engine setup (Windows Vulkan GPU build avoiding AVX-512 crashes, CUDA, Metal, and CPU fallback), Gemma 4 / multimodal chat templates, JSON auto-stop to prevent role-leak hallucinations, hardware-aware Hugging Face GGUF model search (including uncensored / abliterated filter), resumable downloads, `mmproj` Vision pairing, smart Wi-Fi adapter selection, and a monochrome web dashboard with QR code pairing (`/api/pair`).
+- **Living AI Feed, Quotes & Nested Banter:** Scroll an infinite feed populated by realistic AI personas and fresh newcomers. Quote posts (both user and AI quote commentary), 1-level bot-to-bot nested replies inside threads, call-to-action awareness ("DM me", "follow", "repost", polls), and a reply self-healing mechanism across account switches.
+- **Explore, Trends & World Events:** Dedicated Explore tab for searching posts and accounts, tapping clickable `#hashtags` and `@mentions`, browsing trends, and setting an editable **World Event** that shapes upcoming feed posts.
+- **Custom Bots, Bookmarks & Feed Controls:** Create and edit custom AI personas with a gallery avatar, `@handle`, bio, voice/tone, interests, verification badge, and custom behavior prompt. Save Bookmarks, mark posts **Not interested**, Mute noisy personas, and open any profile or DM avatar full screen with pinch and double-tap zoom.
+- **Direct Messages, Group Chats & Requests:** Dedicated DM tab supporting both 1-on-1 chats and multi-bot **Group Chats** (2–5 AI participants chatting with you and each other), proactive bot DMs and spontaneous follow-ups, post forwarding from the feed, swipe/tap message replies, monochrome message reactions, regenerating trailing bot replies, photos (analyzed via Vision), and animated GIFs.
+- **Universal Internet Images, Local Folders & AI Media Manager:** Bots only attach photos to coherent visual photo-posts with matching captions. Supports universal websites via `{query}` / `{q}` / `{tags}` search templates, open booru/gallery APIs, HTML (`og:image`, `srcset`, JSON-LD) + offscreen WebView fallback with `Referer` headers, optional local device folders (SAF), a **Test sources** checker, an **AI Internet Photos** gallery in Settings to review or batch-delete bot media with URL blocklisting, and full image cache wipe on reset.
+- **Global World Rules & Multi-Account Isolation:** Define strict custom rules that govern topics, personas, style, photos, and avatars (scaled evenly across local and cloud LLMs). Create, switch, or delete completely isolated accounts with independent bots, feeds, trends, chats, and settings.
+- **Minimalist Monochrome UI & Bilingual Support:** Pure black `#000000` OLED canvas, `#FFFFFF` / `#8B8B8B` typography (Inter), `0.5 dp` `#242424` dividers, Lucide vector icons, smooth swipe transitions, and full English / Russian localization.
 
 ---
 
-## Quick Start (v1.0.0)
+## Quick Start (v1.1.0)
 
 ### 1. Android App
 1. Download `silksocial-ai.apk` from [Releases](../../releases).

@@ -14,9 +14,10 @@ import ai.silksocial.app.ui.components.PollView
 import ai.silksocial.app.ui.components.PostActions
 import ai.silksocial.app.ui.components.PostCard
 import ai.silksocial.app.ui.components.PostImage
-import ai.silksocial.app.ui.components.PostOwnerMenu
+import ai.silksocial.app.ui.components.PostMenu
 import ai.silksocial.app.ui.components.PostText
 import ai.silksocial.app.ui.components.ProfileAvatar
+import ai.silksocial.app.ui.components.QuotedPostBox
 import ai.silksocial.app.ui.components.TopBar
 import ai.silksocial.app.ui.home.rememberPostActions
 import ai.silksocial.app.ui.nav.LocalApp
@@ -43,8 +44,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +60,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -67,11 +73,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.composables.icons.lucide.BadgeCheck
+import com.composables.icons.lucide.Bookmark
+import com.composables.icons.lucide.BookmarkCheck
 import com.composables.icons.lucide.Heart
 import com.composables.icons.lucide.Image
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.MessageCircle
+import com.composables.icons.lucide.Quote
 import com.composables.icons.lucide.Repeat2
+import com.composables.icons.lucide.Send
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -84,6 +94,9 @@ fun PostDetailScreen(nav: Nav, postId: String) {
     val repliesFlow = remember(postId) { app.social.replies(postId) }
     val row by postFlow.collectAsStateWithLifecycle(remember(postId) { app.social.cachedPost(postId) })
     val replies by repliesFlow.collectAsStateWithLifecycle(remember(postId) { app.social.cachedReplies(postId) })
+    val replyIds = remember(replies) { replies.map { it.post.id } }
+    val nestedReplies by remember(replyIds) { app.social.nestedReplies(replyIds) }.collectAsStateWithLifecycle(emptyList())
+    val nestedByParent = remember(nestedReplies) { nestedReplies.groupBy { it.post.replyToId } }
     val activeProfile by app.social.activeProfile.collectAsStateWithLifecycle()
     val loadingThreads by app.engine.loadingThreads.collectAsStateWithLifecycle()
     val isLoadingReplies = postId in loadingThreads
@@ -93,13 +106,18 @@ fun PostDetailScreen(nav: Nav, postId: String) {
     var quickReply by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
 
+    var autoRequested by remember(postId) { mutableStateOf(false) }
+
     LaunchedEffect(row?.post?.id) {
         val current = row?.post ?: return@LaunchedEffect
         ancestors = app.social.ancestors(current)
     }
-    LaunchedEffect(row?.post?.id, row?.post?.replies) {
+    LaunchedEffect(row?.post?.id, row?.post?.replies, replies.size) {
         val current = row?.post ?: return@LaunchedEffect
-        if (current.replies > current.generatedReplies && replies.isEmpty()) {
+        // Once per opening: load whatever is missing (also heals threads whose replies stopped loading).
+        val wanted = current.replies.coerceAtMost(app.settings.current.maxAiRepliesPerPost)
+        if (!autoRequested && replies.size < wanted) {
+            autoRequested = true
             app.engine.onThreadOpened(current)
         }
     }
@@ -117,12 +135,41 @@ fun PostDetailScreen(nav: Nav, postId: String) {
                     FocusedPost(row!!, actions, onDeleted = nav::back)
                 }
             }
-            items(replies, key = { it.post.id }) { reply ->
-                PostCard(reply, actions, replyingTo = authorHandle.takeIf { it.isNotBlank() })
+            replies.forEach { reply ->
+                val children = nestedByParent[reply.post.id].orEmpty()
+                item(key = reply.post.id) {
+                    PostCard(
+                        reply,
+                        actions,
+                        replyingTo = authorHandle.takeIf { it.isNotBlank() },
+                        threadLineBelow = children.isNotEmpty(),
+                        showDivider = children.isEmpty(),
+                    )
+                }
+                if (children.isNotEmpty()) {
+                    val replyHandle = reply.bot?.handle ?: reply.user?.handle
+                    itemsIndexed(children, key = { _, ch -> "nested_${ch.post.id}" }) { idx, child ->
+                        Box(
+                            Modifier.fillMaxWidth().drawBehind {
+                                val x = 37.dp.toPx()
+                                val endY = if (idx == children.lastIndex) size.height * 0.55f else size.height
+                                drawLine(Palette.Divider, Offset(x, 0f), Offset(x, endY), strokeWidth = 2.dp.toPx())
+                            }.padding(start = 26.dp),
+                        ) {
+                            PostCard(
+                                child,
+                                actions,
+                                replyingTo = replyHandle,
+                                showDivider = false,
+                            )
+                        }
+                        if (idx == children.lastIndex) Divider()
+                    }
+                }
             }
             val current = row?.post
             if (current != null) {
-                val hasMore = current.replies > replies.size && current.generatedReplies < current.replies.coerceAtMost(60)
+                val hasMore = replies.size < current.replies.coerceAtMost(60)
                 if (isLoadingReplies) {
                     item { LoadingRow(stringResource(R.string.loading_replies)) }
                 } else if (hasMore) {
@@ -216,12 +263,19 @@ private fun FocusedPost(row: PostRow, actions: PostActions, onDeleted: () -> Uni
                     Text("@$handle", style = TextStyles.bodySecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            PostOwnerMenu(row.post, actions, onDeleted = onDeleted)
+            PostMenu(row, actions, onDeleted = onDeleted)
         }
         Spacer(Modifier.height(14.dp))
-        PostText(row.post.text, large = true, collapse = false)
+        PostText(
+            row.post.text,
+            large = true,
+            collapse = false,
+            onHashtag = actions.onHashtag,
+            onMention = actions.onMention,
+        )
         row.post.imagePath?.let { PostImage(it, actions) }
         PollView(row, actions)
+        row.post.quotedPostId?.let { QuotedPostBox(it, actions) }
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(fullDate, style = TextStyles.small)
@@ -245,21 +299,50 @@ private fun FocusedPost(row: PostRow, actions: PostActions, onDeleted: () -> Uni
         }
         Divider()
     }
+    var repostMenu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().height(46.dp),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconAction(Lucide.MessageCircle, { actions.reply(row.post) }, size = 20.dp, tint = Palette.Secondary)
-        IconAction(
-            Lucide.Repeat2,
-            { haptic.performHapticFeedback(HapticFeedbackType.LongPress); actions.repost(row.post) },
-            size = 20.dp, tint = if (row.reposted) Palette.White else Palette.Secondary,
-        )
+        Box {
+            IconAction(
+                Lucide.Repeat2,
+                { haptic.performHapticFeedback(HapticFeedbackType.LongPress); repostMenu = true },
+                size = 20.dp, tint = if (row.reposted) Palette.White else Palette.Secondary,
+            )
+            DropdownMenu(
+                expanded = repostMenu,
+                onDismissRequest = { repostMenu = false },
+                containerColor = Palette.Elevated,
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(if (row.reposted) R.string.undo_repost else R.string.repost_action), style = TextStyles.body) },
+                    leadingIcon = { Icon(Lucide.Repeat2, null, tint = Palette.White, modifier = Modifier.size(16.dp)) },
+                    onClick = { repostMenu = false; actions.repost(row.post) },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.quote_post), style = TextStyles.body) },
+                    leadingIcon = { Icon(Lucide.Quote, null, tint = Palette.White, modifier = Modifier.size(16.dp)) },
+                    onClick = { repostMenu = false; actions.quote(row.post) },
+                )
+            }
+        }
         IconAction(
             if (row.liked) HeartFilled else Lucide.Heart,
             { haptic.performHapticFeedback(HapticFeedbackType.LongPress); actions.like(row.post) },
             size = 20.dp, tint = if (row.liked) Palette.White else Palette.Secondary,
+        )
+        IconAction(
+            if (row.bookmarked) Lucide.BookmarkCheck else Lucide.Bookmark,
+            { haptic.performHapticFeedback(HapticFeedbackType.LongPress); actions.bookmark(row.post) },
+            size = 20.dp, tint = if (row.bookmarked) Palette.White else Palette.Secondary,
+        )
+        IconAction(
+            Lucide.Send,
+            { actions.forwardToDm(row.post) },
+            size = 19.dp, tint = Palette.Secondary,
         )
     }
     Divider()

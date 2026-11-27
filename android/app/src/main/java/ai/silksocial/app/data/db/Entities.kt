@@ -73,13 +73,17 @@ data class BotEntity(
     val lastActiveAt: Long = System.currentTimeMillis(),
     /** Owning user profile id so each account has its own isolated personas and interests. */
     val ownerProfileId: Long = 0,
+    /** Muted personas stay in the DB (e.g. for history) without showing in feeds or joining new threads. */
+    val muted: Boolean = false,
+    /** Free-form instructions written by the user when creating or editing a custom persona. */
+    val customPrompt: String = "",
 )
 
 @Entity(
     tableName = "posts",
     indices = [
         Index("authorId"), Index("replyToId"), Index("rootId"), Index("feedSlot"),
-        Index("createdAt"), Index("profileId"), Index("feedProfileId"),
+        Index("createdAt"), Index("profileId"), Index("feedProfileId"), Index("quotedPostId"),
     ],
 )
 data class PostEntity(
@@ -110,6 +114,10 @@ data class PostEntity(
     val seenAt: Long? = null,
     /** Owning user profile id for feed & recommendation isolation. */
     val feedProfileId: Long = 0,
+    /** Post id quoted inside this post (quote repost). */
+    val quotedPostId: String? = null,
+    /** Hidden by "Not interested" so it never reappears in feeds. */
+    val hidden: Boolean = false,
 )
 
 @Entity(tableName = "polls")
@@ -132,6 +140,7 @@ data class PollEntity(
 object ActionKind {
     const val LIKE = 0
     const val REPOST = 1
+    const val BOOKMARK = 2
 }
 
 @Entity(tableName = "actions", primaryKeys = ["profileId", "postId", "kind"], indices = [Index("postId")])
@@ -163,6 +172,7 @@ object NotifKind {
     const val MENTION = "mention"
     const val FOLLOW = "follow"
     const val REPOST = "repost"
+    const val QUOTE = "quote"
     const val POLL = "poll"
     const val DM = "dm"
 }
@@ -235,8 +245,15 @@ object TaskKind {
     const val RESOLVE_AVATAR = "resolve_avatar"
     const val DM_REPLY = "dm_reply"
     const val DM_INCOMING = "dm_incoming"
+    const val DM_PROACTIVE = "dm_proactive"
+    const val DM_OPENER = "dm_opener"
+    const val QUOTE_USER_POST = "quote_user_post"
+    const val GROUP_CHAT_BANTER = "group_chat_banter"
     const val BOT_BIO = "bot_bio"
 }
+
+/** A bot whose post the human replied to, with the human's reply text (grounds a DM opener). */
+data class UserReplyTarget(val botId: String, val text: String)
 
 object ChatStatus {
     const val ACTIVE = 0
@@ -260,6 +277,10 @@ data class ChatEntity(
     val lastMessageAt: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
+    /** True when this room is a multi-bot group chat (`memberIds` holds comma-separated bot IDs). */
+    val isGroup: Boolean = false,
+    val title: String = "",
+    val memberIds: String = "",
 )
 
 @Entity(
@@ -274,6 +295,14 @@ data class ChatMessageEntity(
     val imagePath: String? = null,
     val imageDescription: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** Set in group chats to identify which persona sent this message. */
+    val senderBotId: String? = null,
+    /** Referenced message id when replying to a specific bubble. */
+    val replyToMsgId: String? = null,
+    /** Forwarded feed post id attached inside this message. */
+    val sharedPostId: String? = null,
+    /** Monochrome reaction key ("heart", "like", "plus1", "bang", "quest", "hah") or null. */
+    val reaction: String? = null,
 )
 
 @Entity(

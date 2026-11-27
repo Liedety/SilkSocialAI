@@ -18,7 +18,12 @@ import ai.silksocial.app.data.repo.NotificationRepository
 import ai.silksocial.app.data.settings.AppSettings
 import ai.silksocial.app.data.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 import kotlin.random.Random
@@ -37,6 +42,18 @@ class World(
 ) {
     val rnd: Random = Random(System.nanoTime())
     val settings: AppSettings get() = settingsRepo.current
+
+    private val mediaJob = SupervisorJob()
+    val mediaScope = CoroutineScope(mediaJob + Dispatchers.IO)
+
+    /** Cancels all in-flight background image & avatar lookups and waits briefly so nothing stale writes back during reset. */
+    suspend fun cancelBackgroundMedia() {
+        val jobs = mediaJob.children.toList()
+        mediaJob.cancelChildren()
+        if (jobs.isNotEmpty()) {
+            withTimeoutOrNull(1_500L) { jobs.joinAll() }
+        }
+    }
 
     private var trendCache: List<String> = emptyList()
     private var trendAt = 0L
@@ -93,7 +110,6 @@ class World(
         val avoid = if (withAvoid) {
             db.posts().randomRecentBotRoots(pid, System.currentTimeMillis() - 6 * 3600_000L, 6).map { it.text.take(60).replace('\n', ' ') }
         } else emptyList()
-        val userPosts = profile?.let { db.posts().recentByUser(it.id, 4).map { p -> p.text.take(120).replace('\n', ' ') } } ?: emptyList()
         return PromptContext(
             language = s.botLanguage,
             harshness = s.harshness,
@@ -102,24 +118,32 @@ class World(
             userHandle = profile?.handle ?: "",
             userBio = profile?.bio ?: "",
             userTopics = userTopics(profile),
-            userRecentPosts = userPosts,
             trends = trends(pid),
             avoidThemes = avoid,
             customRules = s.customStyleRules.trim(),
             customRulesShare = s.customRulesShare,
+            personalization = s.personalization,
             botImageShare = s.botImageShare,
+            worldEvent = s.worldEvent.trim(),
         )
     }
 
     /** Launches a background internet image lookup and attaches the found picture to [postId]. */
     fun attachTopicImageAsync(postId: String, query: String?, preferGif: Boolean = false) {
         val q = query?.trim() ?: return
-        if (q.isBlank() || q.equals("null", true)) return
+        if (q.isBlank() || q.equals("null", true) || !ImageScoring.isConcreteQuery(q)) return
         val s = settings
         if (s.botImageShare <= 0.01f) return
-        scope.launch {
+        mediaScope.launch {
             val url = runCatching {
-                mediaSearch.findTopicImage(q, s.imageSourceMode, s.customImageSites, rnd, preferGif = preferGif)
+                mediaSearch.findTopicImage(
+                    query = q,
+                    sourceMode = s.imageSourceMode,
+                    customSitesRaw = s.customImageSites,
+                    rnd = rnd,
+                    preferGif = preferGif,
+                    localFolderUri = s.localImageFolderUri,
+                )
             }.getOrNull()
             if (!url.isNullOrBlank()) {
                 db.posts().setImagePath(postId, url, q)
@@ -137,6 +161,7 @@ class World(
         interests = bot.interests,
         relationNote = bot.relationNote,
         recentPosts = if (withRecent) db.posts().recentByBot(bot.id, 2).map { it.text } else emptyList(),
+        customPrompt = bot.customPrompt,
     )
 
     fun newPostId() = "p_" + UUID.randomUUID().toString().replace("-", "").take(18)
@@ -148,15 +173,16 @@ class World(
             .filter { it.length in 2..40 }.distinct().take(6)
     }
 
-    /** Removes wrapping quotes and stray labels models sometimes add. */
-    fun cleanText(raw: String, maxChars: Int = 2400): String {
-        var t = raw.trim()
-        if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('«') && t.endsWith('»')))) {
-            t = t.substring(1, t.length - 1).trim()
-        }
-        t = t.replace(Regex("^(@[A-Za-z0-9_]+\\s*:\\s*)"), "")
-        t = t.replace("\\n", "\n")
-        return t.take(maxChars)
+    /** Removes wrapping quotes, copied "name:" labels and invented chat turns models sometimes add. */
+    fun cleanText(raw: String, maxChars: Int = 2400, ownNames: Collection<String> = emptyList()): String =
+        TextGuard.clean(raw, maxChars, ownNames)
+
+    /** Normalized display names already used in this profile's world (to stop the same nick everywhere). */
+    suspend fun takenNames(pid: Long, extra: Collection<String> = emptyList()): MutableSet<String> {
+        val out = db.bots().recentNames(pid, 400).map { NickPool.normalize(it) }.toMutableSet()
+        extra.forEach { if (it.isNotBlank()) out += NickPool.normalize(it) }
+        out.remove("")
+        return out
     }
 
     suspend fun insertBots(list: List<BotEntity>): List<BotEntity> {
@@ -164,7 +190,7 @@ class World(
         val results = db.bots().insertAll(unique)
         val inserted = unique.filterIndexed { i, _ -> results.getOrNull(i)?.let { it > 0 } ?: false }
         inserted.filter { it.avatarKind == AvatarKind.TOPIC }.forEach { b ->
-            scope.launch { runCatching { avatars.resolveTopic(b) } }
+            mediaScope.launch { runCatching { avatars.resolveTopic(b) } }
         }
         return inserted
     }
@@ -221,6 +247,7 @@ class World(
         createdAt: Long,
         stats: IntArray,
         replyTo: PostEntity? = null,
+        quotedPostId: String? = null,
     ) = PostEntity(
         id = newPostId(),
         authorKind = AuthorKind.BOT,
@@ -236,5 +263,6 @@ class World(
         replies = stats[2],
         reposts = stats[3],
         feedProfileId = if (replyTo != null && replyTo.feedProfileId > 0) replyTo.feedProfileId else bot.ownerProfileId,
+        quotedPostId = quotedPostId,
     )
 }

@@ -2,17 +2,20 @@ package ai.silksocial.app.ui.home
 
 import ai.silksocial.app.R
 import ai.silksocial.app.data.db.AuthorKind
+import ai.silksocial.app.data.db.PostEntity
 import ai.silksocial.app.data.db.PostRow
 import ai.silksocial.app.ui.chats.ChatsScreen
 import ai.silksocial.app.ui.components.Badge
 import ai.silksocial.app.ui.components.CenteredMessage
 import ai.silksocial.app.ui.components.Divider
+import ai.silksocial.app.ui.components.ForwardPostSheet
 import ai.silksocial.app.ui.components.IconAction
 import ai.silksocial.app.ui.components.LoadingRow
 import ai.silksocial.app.ui.components.PostActions
 import ai.silksocial.app.ui.components.PostCard
 import ai.silksocial.app.ui.components.ProfileAvatar
 import ai.silksocial.app.ui.components.UnderlineTabs
+import ai.silksocial.app.ui.explore.ExploreScreen
 import ai.silksocial.app.ui.nav.LocalApp
 import ai.silksocial.app.ui.nav.Nav
 import ai.silksocial.app.ui.nav.Routes
@@ -74,17 +77,28 @@ import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mail
 import com.composables.icons.lucide.Plus
+import com.composables.icons.lucide.Search
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.X
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
-/** Builds the standard post actions bound to navigation and the repository. */
+/** Builds the standard post actions bound to navigation and the repository, including Forward-to-DM modal sheet. */
 @Composable
 fun rememberPostActions(nav: Nav): PostActions {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val activeId by app.social.activeProfileId.collectAsStateWithLifecycle(app.settings.current.activeProfileId)
+    var forwardingPost by remember { mutableStateOf<PostEntity?>(null) }
+
+    forwardingPost?.let { post ->
+        ForwardPostSheet(
+            post = post,
+            onDismiss = { forwardingPost = null },
+            onSent = { forwardingPost = null },
+        )
+    }
+
     return remember(nav, activeId) {
         PostActions(
             open = { nav.go(Routes.post(it.id)) },
@@ -98,6 +112,24 @@ fun rememberPostActions(nav: Nav): PostActions {
             activeProfileId = activeId,
             edit = { nav.go(Routes.compose(editId = it.id)) },
             delete = { scope.launch { app.social.deletePost(it.id) } },
+            quote = { nav.go(Routes.compose(quoteId = it.id)) },
+            bookmark = { scope.launch { app.social.toggleBookmark(it) } },
+            forwardToDm = { forwardingPost = it },
+            notInterested = { scope.launch { app.social.markNotInterested(it) } },
+            muteBot = { scope.launch { app.social.toggleMuteBot(it) } },
+            onHashtag = { tag -> nav.go(Routes.explore("#$tag")) },
+            onMention = { handle ->
+                scope.launch {
+                    val bot = app.social.botByHandle(handle)
+                    if (bot != null) {
+                        nav.go(Routes.bot(bot.id))
+                    } else {
+                        val user = app.social.profileByHandle(handle)
+                        if (user != null) nav.go(Routes.profile(user.id))
+                        else nav.go(Routes.explore("@$handle"))
+                    }
+                }
+            },
         )
     }
 }
@@ -112,11 +144,13 @@ fun MainScreen(nav: Nav, openTarget: MutableState<String?>) {
     val followingState = rememberLazyListState()
     val unread by app.social.unreadCount().collectAsStateWithLifecycle(0)
     val chatBadge by app.social.chatBadgeCount().collectAsStateWithLifecycle(0)
+    val actions = rememberPostActions(nav)
 
     LaunchedEffect(openTarget.value) {
         when (openTarget.value) {
-            "notifications" -> { tab = 2; openTarget.value = null }
-            "chats" -> { tab = 1; openTarget.value = null }
+            "notifications" -> { tab = 3; openTarget.value = null }
+            "chats" -> { tab = 2; openTarget.value = null }
+            "explore" -> { tab = 1; openTarget.value = null }
         }
     }
 
@@ -139,24 +173,30 @@ fun MainScreen(nav: Nav, openTarget: MutableState<String?>) {
                         onFeedTabChange = { feedTab = it },
                         forYouState = forYouState,
                         followingState = followingState,
-                        onOpenNotifications = { tab = 2 },
+                        actions = actions,
                     )
-                    1 -> ChatsScreen(nav)
+                    1 -> ExploreScreen(nav, actions = actions, showBack = false)
+                    2 -> ChatsScreen(nav)
                     else -> NotificationsScreen(nav)
                 }
             }
             Divider()
             Row(Modifier.fillMaxWidth().background(Palette.Black).navigationBarsPadding().height(54.dp)) {
-                listOf(Lucide.House to 0, Lucide.Mail to 1, Lucide.Bell to 2).forEach { (icon, i) ->
+                listOf(
+                    Lucide.House to 0,
+                    Lucide.Search to 1,
+                    Lucide.Mail to 2,
+                    Lucide.Bell to 3,
+                ).forEach { (icon, i) ->
                     Box(Modifier.weight(1f).height(54.dp).clickable {
                         if (i == 0 && tab == 0) {
                             scope.launch { (if (feedTab == 0) forYouState else followingState).animateScrollToItem(0) }
                         }
                         tab = i
                     }, contentAlignment = Alignment.Center) {
-                        Icon(icon, null, tint = if (tab == i) Palette.White else Palette.Tertiary, modifier = Modifier.size(25.dp))
-                        if (i == 1 && chatBadge > 0) Box(Modifier.offset(x = 12.dp, y = (-10).dp)) { Badge(chatBadge) }
-                        if (i == 2 && unread > 0) Box(Modifier.offset(x = 12.dp, y = (-10).dp)) { Badge(unread) }
+                        Icon(icon, null, tint = if (tab == i) Palette.White else Palette.Tertiary, modifier = Modifier.size(24.dp))
+                        if (i == 2 && chatBadge > 0) Box(Modifier.offset(x = 12.dp, y = (-10).dp)) { Badge(chatBadge) }
+                        if (i == 3 && unread > 0) Box(Modifier.offset(x = 12.dp, y = (-10).dp)) { Badge(unread) }
                     }
                 }
             }
@@ -179,7 +219,7 @@ fun HomeFeed(
     onFeedTabChange: (Int) -> Unit,
     forYouState: LazyListState,
     followingState: LazyListState,
-    onOpenNotifications: () -> Unit,
+    actions: PostActions,
 ) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
@@ -189,7 +229,6 @@ fun HomeFeed(
     val loading by app.engine.feedLoading.collectAsStateWithLifecycle()
     val refreshing by app.engine.refreshing.collectAsStateWithLifecycle()
     val error by app.engine.lastError.collectAsStateWithLifecycle()
-    val actions = rememberPostActions(nav)
     var wasRefreshing by remember { mutableStateOf(false) }
 
     val pagerState = rememberPagerState(initialPage = feedTab, pageCount = { 2 })

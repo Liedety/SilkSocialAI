@@ -2,9 +2,12 @@ package ai.silksocial.app.ui.settings
 
 import ai.silksocial.app.R
 import ai.silksocial.app.ai.ProviderCatalog
+import ai.silksocial.app.data.repo.MediaStore
 import ai.silksocial.app.data.settings.AiMode
+import ai.silksocial.app.data.settings.AiPurpose
 import ai.silksocial.app.data.settings.AppSettings
 import ai.silksocial.app.data.settings.BackgroundMode
+import ai.silksocial.app.sim.SourceTestResult
 import ai.silksocial.app.ui.components.BotAvatar
 import ai.silksocial.app.ui.components.ButtonStyle
 import ai.silksocial.app.ui.components.CenteredMessage
@@ -26,7 +29,9 @@ import ai.silksocial.app.ui.onboarding.probeLocal
 import ai.silksocial.app.ui.theme.Palette
 import ai.silksocial.app.ui.theme.TextStyles
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,16 +68,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
 import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.FolderOpen
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Trash2
+import com.composables.icons.lucide.UserPlus
+import com.composables.icons.lucide.Volume2
+import com.composables.icons.lucide.VolumeX
+import com.composables.icons.lucide.X
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -83,13 +99,12 @@ fun SettingsScreen(nav: Nav) {
     val context = LocalContext.current
     val s by app.settings.state.collectAsStateWithLifecycle()
     val savedBots by app.social.savedBots().collectAsStateWithLifecycle(emptyList())
+    val aiMedia by app.social.aiMediaItems().collectAsStateWithLifecycle(emptyList())
 
     var testResult by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
     var confirmWorldReset by remember { mutableStateOf(false) }
     var confirmFullReset by remember { mutableStateOf(false) }
-
-    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     fun update(block: (AppSettings) -> AppSettings) {
         scope.launch { app.settings.update(block) }
@@ -101,6 +116,18 @@ fun SettingsScreen(nav: Nav) {
             app.background.apply()
         }
     }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            update { it.copy(localImageFolderUri = uri.toString()) }
+        }
+    }
+    var testingSources by remember { mutableStateOf(false) }
+    var sourceResults by remember { mutableStateOf<List<SourceTestResult>>(emptyList()) }
 
     val durationPresets = listOf(5, 60, 300, 1800, 10800)
     val durationLabels = listOf(
@@ -226,6 +253,53 @@ fun SettingsScreen(nav: Nav) {
                 ) { v ->
                     update { it.copy(fastMode = v) }
                     app.engine.retryNow()
+                }
+
+                // ---- Per-task routing between the cloud provider and the PC server ----
+                Text(
+                    stringResource(R.string.ai_routes_title),
+                    style = TextStyles.body,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                )
+                val bothReady = app.ai.cloudReady(s) && app.ai.localReady(s)
+                Text(
+                    stringResource(if (bothReady) R.string.ai_routes_desc else R.string.ai_routes_need_both),
+                    style = TextStyles.small,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
+                )
+                if (bothReady) {
+                    val routeLabels = listOf(
+                        stringResource(R.string.route_default),
+                        stringResource(R.string.route_cloud),
+                        stringResource(R.string.route_local),
+                    )
+                    listOf(
+                        AiPurpose.FEED to R.string.route_feed,
+                        AiPurpose.REPLIES to R.string.route_replies,
+                        AiPurpose.DM to R.string.route_dm,
+                        AiPurpose.ANALYSIS to R.string.route_analysis,
+                        AiPurpose.VISION to R.string.route_vision,
+                    ).forEach { (purpose, label) ->
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Text(stringResource(label), style = TextStyles.small.copy(color = Palette.White), modifier = Modifier.padding(bottom = 6.dp))
+                            val current = when (s.aiRoutes[purpose.key]) {
+                                AiMode.CLOUD -> 1
+                                AiMode.LOCAL -> 2
+                                else -> 0
+                            }
+                            Segmented(routeLabels, current, { idx ->
+                                update { st ->
+                                    val routes = st.aiRoutes.toMutableMap()
+                                    when (idx) {
+                                        1 -> routes[purpose.key] = AiMode.CLOUD
+                                        2 -> routes[purpose.key] = AiMode.LOCAL
+                                        else -> routes.remove(purpose.key)
+                                    }
+                                    st.copy(aiRoutes = routes)
+                                }
+                            })
+                        }
+                    }
                 }
                 Divider()
             }
@@ -452,6 +526,30 @@ fun SettingsScreen(nav: Nav) {
             // ---- World ----
             item {
                 SectionHeader(stringResource(R.string.sec_world))
+                var worldEventDraft by remember(s.activeProfileId) { mutableStateOf(s.worldEvent) }
+                LaunchedEffect(s.activeProfileId, s.worldEvent) {
+                    if (worldEventDraft != s.worldEvent && worldEventDraft.isEmpty()) {
+                        worldEventDraft = s.worldEvent
+                    }
+                }
+                LaunchedEffect(worldEventDraft) {
+                    if (worldEventDraft != s.worldEvent) {
+                        kotlinx.coroutines.delay(450)
+                        update { it.copy(worldEvent = worldEventDraft.trim()) }
+                    }
+                }
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Field(
+                        value = worldEventDraft,
+                        onValueChange = { worldEventDraft = it },
+                        label = stringResource(R.string.world_event_title),
+                        placeholder = stringResource(R.string.world_event_placeholder),
+                        singleLine = false,
+                        minLines = 2,
+                        maxLength = 300,
+                        supporting = stringResource(R.string.world_event_desc),
+                    )
+                }
                 var perPage by remember(s.botsPerPage) { mutableFloatStateOf(s.botsPerPage.toFloat().coerceIn(2f, 12f)) }
                 SliderRow(
                     stringResource(R.string.bots_per_page),
@@ -480,11 +578,11 @@ fun SettingsScreen(nav: Nav) {
                     onChangeFinished = { update { it.copy(internetAvatarShare = (avatarShare * 20).roundToInt() / 20f) } },
                 )
 
-                var botImgShare by remember(s.botImageShare) { mutableFloatStateOf(s.botImageShare.coerceIn(0f, 0.6f)) }
+                var botImgShare by remember(s.botImageShare) { mutableFloatStateOf(s.botImageShare.coerceIn(0f, 1f)) }
                 SliderRow(
                     stringResource(R.string.bot_images_share),
                     "${(botImgShare * 100).roundToInt()}%",
-                    botImgShare, 0f..0.6f,
+                    botImgShare, 0f..1f,
                     subtitle = stringResource(R.string.bot_images_share_desc),
                     onChange = { botImgShare = it },
                     onChangeFinished = { update { it.copy(botImageShare = (botImgShare * 20).roundToInt() / 20f) } },
@@ -517,12 +615,86 @@ fun SettingsScreen(nav: Nav) {
                                 value = customSites,
                                 onValueChange = { customSites = it },
                                 label = stringResource(R.string.custom_image_sites),
-                                placeholder = "unsplash.com, pinterest.com, reddit.com, safebooru.org",
+                                placeholder = "unsplash.com, safebooru.org, https://site.com/search?q={query}",
                                 singleLine = false,
                                 minLines = 2,
                                 maxLength = 500,
                                 supporting = stringResource(R.string.custom_image_sites_desc),
                             )
+                        }
+                        val folderSubtitle = if (s.localImageFolderUri.isBlank()) {
+                            stringResource(R.string.local_folder_not_set)
+                        } else {
+                            runCatching {
+                                Uri.parse(s.localImageFolderUri).lastPathSegment?.substringAfterLast(':')
+                                    ?: s.localImageFolderUri
+                            }.getOrDefault(s.localImageFolderUri)
+                        }
+                        SettingRow(
+                            title = stringResource(R.string.local_folder_title),
+                            subtitle = folderSubtitle,
+                            onClick = { folderPicker.launch(null) },
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Lucide.FolderOpen, null, tint = Palette.Secondary, modifier = Modifier.size(18.dp))
+                                if (s.localImageFolderUri.isNotBlank()) {
+                                    IconAction(Lucide.X, { update { it.copy(localImageFolderUri = "") } }, size = 16.dp, tint = Palette.Secondary)
+                                }
+                            }
+                        }
+                        if (s.customImageSites.isNotBlank() || s.localImageFolderUri.isNotBlank()) {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                PillButton(
+                                    text = stringResource(if (testingSources) R.string.testing_sources else R.string.test_sources_btn),
+                                    style = ButtonStyle.OUTLINED,
+                                    height = 36.dp,
+                                    enabled = !testingSources,
+                                    onClick = {
+                                        testingSources = true
+                                        scope.launch {
+                                            sourceResults = withContext(Dispatchers.IO) {
+                                                app.world.mediaSearch.testCustomSources(s.customImageSites, s.localImageFolderUri)
+                                            }
+                                            testingSources = false
+                                        }
+                                    },
+                                )
+                                if (sourceResults.isNotEmpty()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    sourceResults.forEach { res ->
+                                        Column(
+                                            Modifier.fillMaxWidth()
+                                                .padding(vertical = 4.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Palette.Surface)
+                                                .border(BorderStroke(0.5.dp, Palette.Divider), RoundedCornerShape(8.dp))
+                                                .padding(10.dp),
+                                        ) {
+                                            val header = "${res.source} · ${res.count} (${res.method})" +
+                                                if (res.note.isNotBlank()) " · ${res.note}" else ""
+                                            Text(header, style = TextStyles.small)
+                                            if (res.sampleUrls.isNotEmpty()) {
+                                                Row(
+                                                    Modifier.padding(top = 6.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    res.sampleUrls.take(4).forEach { thumbUrl ->
+                                                        AsyncImage(
+                                                            model = MediaStore.modelFor(thumbUrl),
+                                                            contentDescription = null,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.size(44.dp)
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(Palette.Elevated)
+                                                                .border(BorderStroke(0.5.dp, Palette.Divider), RoundedCornerShape(6.dp)),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -531,6 +703,12 @@ fun SettingsScreen(nav: Nav) {
                     stringResource(R.string.saved_bots),
                     stringResource(R.string.saved_bots_count, savedBots.size),
                     onClick = { nav.go(Routes.SAVED_BOTS) },
+                ) { Icon(Lucide.ChevronRight, null, tint = Palette.Secondary, modifier = Modifier.size(18.dp)) }
+
+                SettingRow(
+                    stringResource(R.string.ai_media_title),
+                    stringResource(R.string.ai_media_count, aiMedia.size),
+                    onClick = { nav.go(Routes.AI_MEDIA) },
                 ) { Icon(Lucide.ChevronRight, null, tint = Palette.Secondary, modifier = Modifier.size(18.dp)) }
 
                 SettingRow(stringResource(R.string.reset_world), stringResource(R.string.reset_world_desc), onClick = { confirmWorldReset = true })
@@ -601,7 +779,7 @@ fun SettingsScreen(nav: Nav) {
                         AppCompatDelegate.setApplicationLocales(locales)
                     })
                 }
-                SettingRow(stringResource(R.string.version_label), "1.0.0")
+                SettingRow(stringResource(R.string.version_label), "1.1.0")
                 Spacer(Modifier.height(48.dp))
             }
         }
@@ -668,7 +846,11 @@ fun SavedBotsScreen(nav: Nav) {
     val bots by app.social.savedBots().collectAsStateWithLifecycle(emptyList())
 
     Column(Modifier.fillMaxSize().background(Palette.Black).navigationBarsPadding().imePadding()) {
-        TopBar(stringResource(R.string.saved_bots), onBack = nav::back)
+        TopBar(
+            stringResource(R.string.saved_bots),
+            onBack = nav::back,
+            actions = { IconAction(Lucide.UserPlus, { nav.go(Routes.botEditor()) }) },
+        )
         LazyColumn(Modifier.fillMaxSize()) {
             if (bots.isEmpty()) {
                 item { CenteredMessage(stringResource(R.string.saved_bots_empty), stringResource(R.string.saved_bots_empty_desc)) }
@@ -682,8 +864,16 @@ fun SavedBotsScreen(nav: Nav) {
                     BotAvatar(bot, 42.dp)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(bot.name, style = TextStyles.name, maxLines = 1)
-                        Text("@${bot.handle}", style = TextStyles.small, maxLines = 1)
+                        val handleText = if (bot.muted) "@${bot.handle} · ${stringResource(R.string.bot_muted_badge)}" else "@${bot.handle}"
+                        Text(handleText, style = TextStyles.small, maxLines = 1)
                     }
+                    IconAction(Lucide.Pencil, { nav.go(Routes.botEditor(bot.id)) }, size = 17.dp, tint = Palette.Secondary)
+                    IconAction(
+                        if (bot.muted) Lucide.Volume2 else Lucide.VolumeX,
+                        { scope.launch { app.social.toggleMuteBot(bot.id) } },
+                        size = 17.dp,
+                        tint = if (bot.muted) Palette.White else Palette.Secondary,
+                    )
                     IconAction(Lucide.Trash2, { scope.launch { app.social.forgetBot(bot.id) } }, size = 18.dp, tint = Palette.Secondary)
                 }
                 Divider()

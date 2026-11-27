@@ -1,28 +1,24 @@
 package ai.silksocial.app.sim
 
-import ai.silksocial.app.ai.lenientJson
+import ai.silksocial.app.ai.Prompts
 import ai.silksocial.app.data.db.AvatarKind
 import ai.silksocial.app.data.db.BotDao
 import ai.silksocial.app.data.db.BotEntity
+import ai.silksocial.app.data.repo.ImageRefererRegistry
+import ai.silksocial.app.data.repo.MediaStore
 import ai.silksocial.app.data.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.net.URLEncoder
 import kotlin.math.absoluteValue
 import kotlin.random.Random
 
 /**
  * Finds avatar pictures on the open internet without API keys:
- * faces from randomuser.me portraits, topic/custom-rule avatars via MediaSearch (Bing/custom sites/Openverse/Wikimedia),
- * picsum.photos as the last network fallback. Saved personas get a local copy.
+ * faces from randomuser.me portraits, topic/custom-rule avatars as square profile pictures via MediaSearch
+ * (Bing/custom sites, ranked by relevance and shape). Saved personas get a local copy.
  */
 class AvatarResolver(
     private val http: OkHttpClient,
@@ -32,7 +28,8 @@ class AvatarResolver(
     private val settings: SettingsRepository? = null,
 ) {
     companion object {
-        private const val UA = "SilkSocialAI/0.1 (Android; avatar lookup)"
+        private const val UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
         fun faceUrl(gender: String, seed: Long): String {
             val folder = if (gender.startsWith("f") || gender.startsWith("w")) "women" else "men"
@@ -42,57 +39,64 @@ class AvatarResolver(
         fun picsumUrl(seed: Long): String = "https://picsum.photos/seed/${seed.absoluteValue % 100000}/256"
     }
 
-    private suspend fun getJson(url: String): JsonObject? = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder().url(url).header("User-Agent", UA).build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                lenientJson.parseToJsonElement(resp.body?.string() ?: "").jsonObject
-            }
-        }.getOrNull()
-    }
-
-    private suspend fun openverse(keyword: String, seed: Long): String? {
-        val q = URLEncoder.encode(keyword, "UTF-8")
-        val root = getJson("https://api.openverse.org/v1/images/?q=$q&page_size=20") ?: return null
-        val results = root["results"]?.jsonArray ?: return null
-        if (results.isEmpty()) return null
-        val item = results[(seed % results.size).toInt().absoluteValue].jsonObject
-        return item["thumbnail"]?.jsonPrimitive?.contentOrNull ?: item["url"]?.jsonPrimitive?.contentOrNull
-    }
-
-    private suspend fun wikimedia(keyword: String, seed: Long): String? {
-        val q = URLEncoder.encode("filetype:bitmap $keyword", "UTF-8")
-        val root = getJson(
-            "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6" +
-                "&gsrlimit=15&gsrsearch=$q&prop=imageinfo&iiprop=url&iiurlwidth=256"
-        ) ?: return null
-        val pages = root["query"]?.jsonObject?.get("pages")?.jsonObject?.values?.toList() ?: return null
-        if (pages.isEmpty()) return null
-        val page = pages[(seed % pages.size).toInt().absoluteValue].jsonObject
-        val info = page["imageinfo"]?.jsonArray?.firstOrNull()?.jsonObject ?: return null
-        return info["thumburl"]?.jsonPrimitive?.contentOrNull ?: info["url"]?.jsonPrimitive?.contentOrNull
-    }
-
-    /** Resolves a topic or custom-rule avatar URL and stores it on the bot. */
+    /**
+     * Resolves a topic or custom-rule avatar as a real profile picture (square, matching the persona).
+     * When the first hint yields nothing and no explicit avatar rule overrides it, retries with a
+     * persona theme; only falls back to generated pattern if internet resolution fails.
+     */
     suspend fun resolveTopic(bot: BotEntity) {
         if (bot.avatarKind != AvatarKind.TOPIC || bot.avatarUrl != null) return
         val s = settings?.current
-        val fromSearch = mediaSearch?.let { ms ->
-            runCatching {
-                ms.findTopicImage(
-                    query = bot.avatarHint,
-                    sourceMode = s?.imageSourceMode ?: ImageSourceMode.AUTO_AND_CUSTOM,
-                    customSitesRaw = s?.customImageSites ?: "",
-                    rnd = Random(bot.avatarSeed),
-                )
-            }.getOrNull()
+        val sourceMode = s?.imageSourceMode ?: ImageSourceMode.AUTO_AND_CUSTOM
+        val customSites = s?.customImageSites ?: ""
+        val rnd = Random(bot.avatarSeed)
+        val hasRuleAvatars = Prompts.rulesMentionAvatars(s?.customStyleRules.orEmpty())
+        val gender = if (bot.avatarSeed % 2L == 0L) "female" else "male"
+
+        val ms = mediaSearch
+        val localFolder = s?.localImageFolderUri ?: ""
+        var url = ms?.let {
+            runCatching { it.findAvatar(bot.avatarHint, sourceMode, customSites, rnd, localFolder) }.getOrNull()
         }
-        val url = fromSearch
-            ?: openverse(bot.avatarHint, bot.avatarSeed)
-            ?: wikimedia(bot.avatarHint, bot.avatarSeed)
-            ?: picsumUrl(bot.avatarSeed)
-        bots.setAvatarUrl(bot.id, url)
+        if (url == null && !hasRuleAvatars && ms != null) {
+            val altHint = AvatarThemes.queryFor(bot.archetype, gender, rnd)
+            if (!altHint.equals(bot.avatarHint, ignoreCase = true)) {
+                url = runCatching { ms.findAvatar(altHint, sourceMode, customSites, rnd, localFolder) }.getOrNull()
+            }
+        }
+        if (url != null) {
+            bots.setAvatarUrl(bot.id, url)
+        } else if ((s?.internetAvatarShare ?: 0f) >= 0.85f && !hasRuleAvatars) {
+            val face = faceUrl(gender, bot.avatarSeed)
+            bots.get(bot.id)?.let { current -> bots.update(current.copy(avatarKind = AvatarKind.FACE, avatarUrl = face)) }
+        } else {
+            bots.get(bot.id)?.let { current -> bots.update(current.copy(avatarKind = AvatarKind.GENERATED)) }
+        }
+    }
+
+    /**
+     * One-time repair of avatars picked by the old topic-word search (banners, charts, sketches):
+     * they get a persona-matching profile-picture query and are resolved again.
+     */
+    suspend fun upgradeLegacyTopicAvatars() = withContext(Dispatchers.IO) {
+        val topicWords = Topics.all.map { it.replace('_', ' ') }.toSet() + "aesthetic minimal"
+        repeat(10) {
+            val batch = bots.legacyTopicAvatars(50)
+            if (batch.isEmpty()) return@withContext
+            for (bot in batch) {
+                val hint = bot.avatarHint.trim()
+                val newHint = if (hint.isBlank() || hint.lowercase() in topicWords) {
+                    AvatarThemes.queryFor(bot.archetype, if (bot.avatarSeed % 2L == 0L) "female" else "male", Random(bot.avatarSeed))
+                } else {
+                    AvatarThemes.asAvatarQuery(hint)
+                }.take(40).let { if (it.contains("pfp")) it else (it.take(35) + " pfp") }
+                bot.avatarLocal?.let { runCatching { File(it).delete() } }
+                val updated = bot.copy(avatarHint = newHint, avatarUrl = null, avatarLocal = null)
+                bots.update(updated)
+                runCatching { resolveTopic(updated) }
+                if (updated.persistence >= ai.silksocial.app.data.db.Persistence.SAVED) runCatching { persist(updated.id) }
+            }
+        }
     }
 
     /** Downloads the current avatar to app storage so a saved persona keeps it forever. */
@@ -100,10 +104,14 @@ class AvatarResolver(
         val bot = bots.get(botId) ?: return@withContext
         if (bot.avatarLocal != null) return@withContext
         val url = bot.avatarUrl ?: return@withContext
+        if (MediaStore.isContentUri(url)) return@withContext
         runCatching {
             val dir = File(filesDir, "avatars").apply { mkdirs() }
             val file = File(dir, "${bot.id}.jpg")
-            val req = Request.Builder().url(url).header("User-Agent", UA).build()
+            val req = Request.Builder().url(url)
+                .header("User-Agent", UA)
+                .apply { ImageRefererRegistry.refererFor(url)?.let { header("Referer", it) } }
+                .build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching
                 resp.body?.byteStream()?.use { input -> file.outputStream().use { input.copyTo(it) } }

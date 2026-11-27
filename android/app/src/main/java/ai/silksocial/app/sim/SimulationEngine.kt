@@ -11,10 +11,12 @@ import ai.silksocial.app.data.db.TaskKind
 import ai.silksocial.app.data.settings.BackgroundMode
 import android.util.Log
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -34,9 +36,10 @@ data class GenesisSnapshot(val core: Int, val coreTarget: Int, val feed: Int, va
 class SimulationEngine(private val w: World) {
     val queue = TaskQueue(w.db.tasks())
     val chats = ChatEngine(w)
+    private val actions = BotActions(w, queue)
     private val feed = FeedGenerator(w)
-    private val conversations = ConversationEngine(w)
-    private val promotions = PromotionEngine(w, queue)
+    private val conversations = ConversationEngine(w, actions)
+    private val promotions = PromotionEngine(w, queue, actions)
     private val gc = WorldGc(w)
 
     private val holders = mutableSetOf<String>()
@@ -47,7 +50,7 @@ class SimulationEngine(private val w: World) {
     private var lastOrganic = System.currentTimeMillis()
     private var organicCarry = 0.0
     private var latePostCarry = 0.0
-    private var dmCarry = 0.35
+    private var dmCarry = 0.65
 
     private val _feedLoading = MutableStateFlow(false)
     val feedLoading: StateFlow<Boolean> = _feedLoading
@@ -96,12 +99,18 @@ class SimulationEngine(private val w: World) {
 
     fun isHeld(holder: String) = synchronized(this) { holder in holders }
 
-    /** Cancels any active simulation loop and clears transient UI loading/error state for a clean reset. */
-    @Synchronized
-    fun pauseForReset() {
-        loopJob?.cancel()
-        loopJob = null
-        synchronized(bioRequested) { bioRequested.clear() }
+    /** Cancels any active simulation loop and waits briefly for in-flight AI generation to stop before reset. */
+    suspend fun pauseForReset() {
+        val oldJob = synchronized(this) {
+            val j = loopJob
+            loopJob = null
+            synchronized(bioRequested) { bioRequested.clear() }
+            j
+        }
+        oldJob?.cancel()
+        if (oldJob != null) {
+            withTimeoutOrNull(2_000L) { oldJob.cancelAndJoin() }
+        }
         _feedLoading.value = false
         _refreshing.value = false
         _loadingThreads.value = emptySet()
@@ -184,18 +193,22 @@ class SimulationEngine(private val w: World) {
         val profile = w.activeProfile() ?: return
         val pid = profile.id
 
-        // Organic activity of active/saved personas (skip background bursts if a free model is already busy with user tasks).
+        // Organic activity of saved personas. Only produced while someone can see it and the buffer of
+        // unseen posts is low, so no tokens are spent on posts nobody will scroll to.
+        val uiOpen = isHeld(HOLDER_UI) || (isHeld(HOLDER_SERVICE) && s.backgroundMode == BackgroundMode.REALTIME)
         val freeBusy = w.ai.isRateSensitive(s) && (queue.exists("feed_page") || queue.exists("feed_prepend") || w.ai.status.value.busy > 0)
         val hours = ((now - lastOrganic).coerceAtMost(3 * 3_600_000L)) / 3_600_000.0
         lastOrganic = now
-        organicCarry += hours * s.worldPostsPerHour
-        if (!freeBusy && organicCarry >= 3 && w.db.bots().countByLevel(pid, ai.silksocial.app.data.db.Persistence.SAVED) > 0) {
-            val n = organicCarry.toInt().coerceAtMost(5)
+        organicCarry = (organicCarry + hours * s.worldPostsPerHour).coerceAtMost(6.0)
+        if (uiOpen && !freeBusy && organicCarry >= 3 && w.db.bots().countByLevel(pid, ai.silksocial.app.data.db.Persistence.SAVED) > 0 &&
+            w.db.posts().bufferedUnseenBotRoots(pid, 6).size < 4
+        ) {
+            val n = organicCarry.toInt().coerceAtMost(3)
             if (queue.enqueue(TaskKind.ORGANIC_POSTS, "organic", priority = 20) { put("count", n) }) organicCarry -= n
         }
 
         // Occasional late organic engagement on older user posts (so older posts stay alive).
-        if (s.worldPostsPerHour > 0) {
+        if (s.worldPostsPerHour > 0 && uiOpen) {
             latePostCarry += hours * (s.worldPostsPerHour * 0.25).coerceIn(1.0, 6.0)
             if (latePostCarry >= 1.0) {
                 latePostCarry -= 1.0
@@ -227,19 +240,26 @@ class SimulationEngine(private val w: World) {
             }
         }
 
-        // Occasional incoming bot DMs / message requests based on dmIncomingRate setting.
+        // Spontaneous bot DMs in active chats + new grounded message requests based on dmIncomingRate setting.
         val dmPerHour = when (s.dmIncomingRate.coerceIn(0, 3)) {
-            1 -> 0.6
-            2 -> 1.8
-            3 -> 4.5
+            1 -> 2.5
+            2 -> 6.0
+            3 -> 14.0
             else -> 0.0
         }
         if (!freeBusy && dmPerHour > 0.0) {
             dmCarry += hours * dmPerHour
-            if (dmCarry >= 1.0 && w.db.bots().recent(pid, 4).size >= 3) {
-                if (queue.enqueue(TaskKind.DM_INCOMING, "dm_in:${pid}:${now / 120_000L}", priority = 25) { put("pid", pid.toInt()) }) {
-                    dmCarry -= 1.0
+            if (dmCarry >= 1.0) {
+                val hasActiveChats = w.db.chats().activeChats(pid).isNotEmpty()
+                val hasBots = w.db.bots().recent(pid, 4).size >= 2
+                val enqueued = if (hasActiveChats && (w.rnd.nextFloat() < 0.65f || !hasBots)) {
+                    queue.enqueue(TaskKind.DM_PROACTIVE, "dm_pro:${pid}:${now / 60_000L}", priority = 26) { put("pid", pid.toInt()) }
+                } else if (hasBots) {
+                    queue.enqueue(TaskKind.DM_INCOMING, "dm_in:${pid}:${now / 90_000L}", priority = 25) { put("pid", pid.toInt()) }
+                } else {
+                    false
                 }
+                if (enqueued) dmCarry -= 1.0
             }
         }
 
@@ -279,7 +299,7 @@ class SimulationEngine(private val w: World) {
                     )
                     if (bool("prepend")) _refreshing.value = false
                 }
-                TaskKind.CORE_BOTS -> feed.generatePage(int("count") ?: 6, saved = true, prepend = false)
+                TaskKind.CORE_BOTS -> feed.generatePage(int("count") ?: 6, saved = false, prepend = false)
                 TaskKind.FOLLOWING_POSTS -> {
                     val profile = w.activeProfile() ?: return
                     val ids = w.db.follows().followedIds(profile.id)
@@ -306,7 +326,22 @@ class SimulationEngine(private val w: World) {
                 TaskKind.DM_REPLY -> chats.replyToChat(str("chatId") ?: return)
                 TaskKind.DM_INCOMING -> {
                     val targetPid = w.activeProfile()?.id ?: return
-                    chats.sendIncomingDm(targetPid)
+                    if (!chats.sendIncomingDm(targetPid)) chats.sendProactiveFollowUp(targetPid)
+                }
+                TaskKind.DM_PROACTIVE -> {
+                    val targetPid = w.activeProfile()?.id ?: return
+                    if (!chats.sendProactiveFollowUp(targetPid)) chats.sendIncomingDm(targetPid)
+                }
+                TaskKind.QUOTE_USER_POST -> conversations.quoteUserPost(postId ?: return)
+                TaskKind.GROUP_CHAT_BANTER -> {
+                    val cid = str("chatId") ?: return
+                    w.db.chats().get(cid)?.let { chats.replyToGroupChat(it, proactive = true) }
+                }
+                TaskKind.DM_OPENER -> {
+                    val pid = (p["pid"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: return
+                    val reason = runCatching { ai.silksocial.app.ai.DmReason.valueOf(str("reason") ?: "") }
+                        .getOrDefault(ai.silksocial.app.ai.DmReason.SAME_INTERESTS)
+                    chats.sendOpener(pid, str("botId"), reason, str("context") ?: "", str("postId"))
                 }
                 TaskKind.BOT_BIO -> generateBotBio(str("botId") ?: return)
             }
@@ -405,8 +440,7 @@ class SimulationEngine(private val w: World) {
             val pid = if (profileId > 0) profileId else (w.activeProfile()?.id ?: return@launch)
             w.db.tasks().deleteByKeys(listOf("feed_page", "feed_prepend", "following", "organic"))
             w.db.posts().clearFeedSlots(pid)
-            val savedCount = w.db.bots().countByLevel(pid, ai.silksocial.app.data.db.Persistence.SAVED)
-            requestFeedPage(prepend = false, saved = savedCount < w.settings.botsPerPage)
+            requestFeedPage(prepend = false, saved = false)
         }
     }
 
@@ -433,25 +467,28 @@ class SimulationEngine(private val w: World) {
      * or taps "Show more replies". Immediately marks the thread as loading for crisp UI feedback.
      */
     fun onThreadOpened(post: PostEntity, more: Boolean = false) {
-        val cap = if (more) post.replies.coerceAtMost(60) else post.replies.coerceAtMost(w.settings.maxAiRepliesPerPost)
-        val missing = cap - post.generatedReplies
-        if (missing <= 0) return
-        val count = missing.coerceAtMost(if (more) 6 else 5)
         w.scope.launch {
-            val isUserRoot = post.authorKind == AuthorKind.USER && post.replyToId == null
+            // Counters can drift (replies cleaned up, tasks dropped on a profile switch): heal before deciding.
+            w.db.posts().resyncGenerated(post.id)
+            val fresh = w.db.posts().get(post.id) ?: return@launch
+            val cap = if (more) fresh.replies.coerceAtMost(60) else fresh.replies.coerceAtMost(w.settings.maxAiRepliesPerPost)
+            val missing = cap - fresh.generatedReplies
+            if (missing <= 0) return@launch
+            val count = missing.coerceAtMost(if (more) 6 else 5)
+            val isUserRoot = fresh.authorKind == AuthorKind.USER && fresh.replyToId == null
             val kind = if (isUserRoot) TaskKind.USER_POST_REPLIES else TaskKind.THREAD_REPLIES
-            val baseKey = "thread:${post.id}:${post.generatedReplies}"
+            val baseKey = "thread:${fresh.id}:${fresh.generatedReplies}"
             if (more) {
                 w.ai.resetCooldown()
                 w.db.tasks().deleteByKeys(listOf(baseKey))
             }
-            val key = if (more) "thread:${post.id}:m:${System.currentTimeMillis() / 1000L}" else baseKey
-            markThreadLoading(post.id, true)
+            val key = if (more) "thread:${fresh.id}:m:${System.currentTimeMillis() / 1000L}" else baseKey
+            markThreadLoading(fresh.id, true)
             val added = queue.enqueue(kind, key, priority = if (more) 96 else 92) {
-                put("postId", post.id); put("count", count)
+                put("postId", fresh.id); put("count", count)
             }
             if (added && isUserRoot) {
-                val promo = w.db.promotions().get(post.id)
+                val promo = w.db.promotions().get(fresh.id)
                 if (promo != null) {
                     w.db.promotions().update(
                         promo.copy(aiRepliesRequested = (promo.aiRepliesRequested + count).coerceAtMost(promo.aiReplies.coerceAtLeast(promo.aiRepliesRequested + count)))
@@ -460,7 +497,7 @@ class SimulationEngine(private val w: World) {
             }
             if (!added) {
                 queue.wakeKey(key)
-                if (!queue.exists(key)) markThreadLoading(post.id, false)
+                if (!queue.exists(key)) markThreadLoading(fresh.id, false)
             }
         }
     }
@@ -496,7 +533,7 @@ class SimulationEngine(private val w: World) {
     suspend fun genesisSnapshot(): GenesisSnapshot {
         val pid = w.activeProfile()?.id ?: w.settings.activeProfileId
         val batch = w.settings.botsPerPage.coerceIn(2, 6)
-        val core = w.db.bots().countByLevel(pid, ai.silksocial.app.data.db.Persistence.SAVED)
+        val core = w.db.bots().countForProfile(pid)
         val feedCount = w.db.posts().feedCount(pid)
         val coreTarget = CORE_PAGES * batch
         return GenesisSnapshot(core, coreTarget, feedCount, coreTarget + w.settings.botsPerPage.coerceIn(2, 12), 0, 0)

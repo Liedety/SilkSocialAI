@@ -6,6 +6,20 @@ enum class AiMode { NONE, CLOUD, LOCAL }
 
 enum class BackgroundMode { REALTIME, ECONOMY }
 
+/** What a model call is for: each purpose can be routed to the cloud provider or the local PC server. */
+enum class AiPurpose(val key: String) {
+    /** Feed pages, organic posts and lazy bot bios. */
+    FEED("feed"),
+    /** Replies in threads and under the user's posts. */
+    REPLIES("replies"),
+    /** Direct messages and message requests. */
+    DM("dm"),
+    /** Analysis of the user's posts (topics, reach, calls to action). */
+    ANALYSIS("analysis"),
+    /** Image descriptions (Vision). */
+    VISION("vision"),
+}
+
 /** Per-profile simulation, promotion and bot-behaviour settings. */
 @Serializable
 data class ProfileBehavior(
@@ -30,7 +44,11 @@ data class ProfileBehavior(
     val botImageShare: Float = 0.25f,
     val imageSourceMode: Int = 0,
     val customImageSites: String = "",
-    val dmIncomingRate: Int = 1,
+    /** Optional persisted SAF tree URI for picking images from a device folder. */
+    val localImageFolderUri: String = "",
+    /** Temporary breaking news/event in this world that bots react to in feeds. */
+    val worldEvent: String = "",
+    val dmIncomingRate: Int = 2,
     val dmInstantReply: Boolean = false,
     val fastMode: Boolean = true,
 )
@@ -60,6 +78,11 @@ data class AppSettings(
     val localVision: Boolean = false,
     val localModelName: String = "",
     val temperature: Float = 1.0f,
+    /**
+     * Per-purpose routing ([AiPurpose.key] to CLOUD or LOCAL). Missing entries use [aiMode].
+     * A route is only used when that backend is configured, otherwise the primary mode is used.
+     */
+    val aiRoutes: Map<String, AiMode> = emptyMap(),
 
     // Background
     val backgroundEnabled: Boolean = false,
@@ -105,10 +128,14 @@ data class AppSettings(
     val imageSourceMode: Int = 0,
     /** Comma or newline separated domains/URLs for bot images. */
     val customImageSites: String = "",
+    /** Optional persisted SAF tree URI for picking images from a device folder. */
+    val localImageFolderUri: String = "",
+    /** Temporary breaking news/event in this world that bots react to in feeds. */
+    val worldEvent: String = "",
 
     // Direct Messages (Chats)
-    /** 0 = Off, 1 = Rare, 2 = Normal, 3 = Frequent incoming bot DMs/requests. */
-    val dmIncomingRate: Int = 1,
+    /** 0 = Off, 1 = Rare, 2 = Normal, 3 = Frequent incoming & spontaneous bot DMs. */
+    val dmIncomingRate: Int = 2,
     /** If true bots reply immediately in DMs; otherwise with a natural 2-7s typing delay. */
     val dmInstantReply: Boolean = false,
 
@@ -164,6 +191,8 @@ data class AppSettings(
         dmIncomingRate = dmIncomingRate,
         dmInstantReply = dmInstantReply,
         fastMode = fastMode,
+        worldEvent = worldEvent,
+        localImageFolderUri = localImageFolderUri,
     )
 
     fun withBehavior(b: ProfileBehavior): AppSettings = copy(
@@ -191,6 +220,8 @@ data class AppSettings(
         dmIncomingRate = b.dmIncomingRate,
         dmInstantReply = b.dmInstantReply,
         fastMode = b.fastMode,
+        worldEvent = b.worldEvent,
+        localImageFolderUri = b.localImageFolderUri,
     )
 
     /**

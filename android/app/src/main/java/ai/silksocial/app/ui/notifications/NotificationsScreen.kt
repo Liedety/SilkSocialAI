@@ -55,6 +55,7 @@ import com.composables.icons.lucide.ListChecks
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mail
 import com.composables.icons.lucide.MessageCircle
+import com.composables.icons.lucide.Quote
 import com.composables.icons.lucide.Repeat2
 import com.composables.icons.lucide.Settings
 import com.composables.icons.lucide.UserPlus
@@ -104,6 +105,7 @@ private fun NotificationRow(item: NotificationItem, nav: Nav) {
         NotifKind.MENTION -> Lucide.AtSign
         NotifKind.FOLLOW -> Lucide.UserPlus
         NotifKind.REPOST -> Lucide.Repeat2
+        NotifKind.QUOTE -> Lucide.Quote
         NotifKind.DM -> Lucide.Mail
         else -> Lucide.ListChecks
     }
@@ -123,6 +125,7 @@ private fun NotificationRow(item: NotificationItem, nav: Nav) {
                     NotifKind.MENTION -> stringResource(R.string.notif_mentioned)
                     NotifKind.FOLLOW -> stringResource(R.string.notif_followed)
                     NotifKind.REPOST -> stringResource(R.string.notif_reposted)
+                    NotifKind.QUOTE -> stringResource(R.string.notif_quoted)
                     NotifKind.DM -> stringResource(R.string.notif_dm)
                     else -> ""
                 }

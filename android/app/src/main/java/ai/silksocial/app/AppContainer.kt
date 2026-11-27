@@ -13,6 +13,7 @@ import ai.silksocial.app.sim.AvatarResolver
 import ai.silksocial.app.sim.MediaSearch
 import ai.silksocial.app.sim.PersonaFactory
 import ai.silksocial.app.sim.SimulationEngine
+import ai.silksocial.app.sim.WebPageScraper
 import ai.silksocial.app.sim.World
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
@@ -28,7 +29,13 @@ class AppContainer(context: Context) {
     val keys = SecureKeyStore(context)
     val ai = AiGateway(settings, keys)
     val media = MediaStore(context, ai.http)
-    val mediaSearch = MediaSearch(ai.http)
+    val webScraper = WebPageScraper(appContext)
+    val mediaSearch = MediaSearch(
+        http = ai.http,
+        webScraper = webScraper,
+        localFolderProvider = { uri -> media.listLocalFolderImages(uri) },
+        blockedUrlsFile = java.io.File(context.filesDir, "blocked_images.txt"),
+    )
     val notifier = Notifier(context)
     val notifications = NotificationRepository(db, settings, notifier)
     val avatars = AvatarResolver(ai.http, db.bots(), context.filesDir, mediaSearch, settings)

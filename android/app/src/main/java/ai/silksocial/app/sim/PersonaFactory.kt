@@ -44,6 +44,32 @@ class PersonaFactory(private val bots: BotDao) {
             }
             return (raw ?: fallback).coerceIn(0, 50_000_000)
         }
+
+        /**
+         * Builds a realistic @handle from a display name locally (the model no longer spends tokens on
+         * handles, and small models can no longer copy the human's handle into every account).
+         */
+        fun handleFromNick(nick: String, rnd: Random): String {
+            var base = transliterate(nick.lowercase().trim())
+                .replace(Regex("[\\s\\-.]+"), "_")
+                .replace(handleRegex, "")
+                .replace(Regex("_+"), "_")
+                .trim('_')
+            if (base.length < 3) base = NickPool.latinWord(rnd)
+            base = base.take(11).trimEnd('_')
+            val digits = { n: Int -> (0 until n).joinToString("") { rnd.nextInt(0, 10).toString() } }
+            val h = when (rnd.nextInt(10)) {
+                0, 1, 2 -> base
+                3, 4 -> base + digits(rnd.nextInt(2, 4))
+                5 -> base + "_" + digits(rnd.nextInt(2, 4))
+                6 -> base + "_" + listOf("x", "o", "uwu", "irl", "fm", "tv", "jpg", "exe").random(rnd)
+                7 -> listOf("its", "the", "real", "not", "just").random(rnd) + base
+                8 -> base.replace("_", "") + digits(2)
+                else -> base + "0" + rnd.nextInt(1, 10)
+            }
+            val clean = h.replace(handleRegex, "").take(15)
+            return if (clean.length >= 4) clean else (clean + digits(4 - clean.length + 1)).take(15)
+        }
     }
 
     /**
@@ -58,15 +84,29 @@ class PersonaFactory(private val bots: BotDao) {
         rnd: Random,
         now: Long,
         ownerProfileId: Long = 0,
+        avoidNames: Set<String> = emptySet(),
+        avoidHandles: Set<String> = emptySet(),
+        language: String = "ru",
+        forceTopicAvatar: Boolean = false,
+        fallbackAvatarHint: String? = null,
     ): BotEntity {
-        val name = (o.str("n") ?: o.str("name") ?: o.str("display_name") ?: "user").take(50)
-        val handle = cleanHandle(o.str("h") ?: o.str("handle") ?: o.str("username"), name, rnd)
-        val customAv = o.str("av")?.takeIf { !it.equals("null", true) && it.length >= 2 }
+        var name = (o.str("n") ?: o.str("name") ?: o.str("display_name") ?: "").trim().removePrefix("@").take(50)
+        val badName = name.length < 2 || name.equals("nick", true) || name.equals("null", true) ||
+            NickPool.normalize(name) in avoidNames
+        if (badName) name = NickPool.nick(rnd, language, avoidNames)
+        val modelHandle = (o.str("h") ?: o.str("handle") ?: o.str("username"))?.let { cleanHandle(it, name, rnd) }
+        val handle = modelHandle?.takeIf { it.length >= 4 && it !in avoidHandles && it != "handle" } ?: handleFromNick(name, rnd)
+        val customAv = o.str("av")?.let { MediaSearch.cleanQuery(it, maxWords = 3) }?.takeIf { it.length >= 2 }
         val avatar = o.obj("avatar")
         val useInternet = rnd.nextFloat() < internetShare
-        var kind = if (customAv != null) AvatarKind.TOPIC else avatar?.str("kind")?.lowercase()
+        var kind = when {
+            customAv != null -> AvatarKind.TOPIC
+            forceTopicAvatar && useInternet -> AvatarKind.TOPIC
+            else -> avatar?.str("kind")?.lowercase()
+        }
         val gender = avatar?.str("gender")?.lowercase() ?: if (rnd.nextBoolean()) "female" else "male"
-        var keyword = customAv ?: avatar?.str("keyword") ?: avatar?.str("query") ?: ""
+        var keyword = customAv ?: (if (forceTopicAvatar) fallbackAvatarHint else null)
+            ?: avatar?.str("keyword") ?: avatar?.str("query") ?: ""
         if (kind == null) {
             // Pick avatar locally to save LLM tokens on every feed/reply item.
             kind = if (useInternet) {
@@ -80,10 +120,12 @@ class PersonaFactory(private val bots: BotDao) {
             kind = if (rnd.nextBoolean()) AvatarKind.GENERATED else AvatarKind.INITIALS
         }
         if (kind == AvatarKind.TOPIC && keyword.isBlank()) {
-            keyword = (seed?.topics?.firstOrNull()?.replace('_', ' ') ?: "").ifBlank { "aesthetic minimal" }
+            // A profile-picture style query matching who this persona is (never a bare topic word,
+            // which returns banners, infographics and diagrams).
+            keyword = AvatarThemes.queryFor(seed?.archetype?.id, gender, rnd)
         }
         val avatarSeed = rnd.nextLong()
-        val hint = if (kind == AvatarKind.FACE) gender else keyword
+        val hint = if (kind == AvatarKind.FACE) gender else if (kind == AvatarKind.TOPIC) AvatarThemes.asAvatarQuery(keyword) else keyword
         val url = if (kind == AvatarKind.FACE) AvatarResolver.faceUrl(gender, avatarSeed) else null
         val archetype = seed?.archetype
         val followers = cleanFollowers(o.int("followers"), archetype?.reach ?: 1, rnd)

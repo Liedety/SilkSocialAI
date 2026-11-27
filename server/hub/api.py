@@ -11,7 +11,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import psutil
 from fastapi import FastAPI, HTTPException, Request
@@ -28,13 +28,23 @@ from .log import logger
 from .network import local_adapters
 from .pairing import APP_ID, pair_payload, pair_url
 from .paths import DATA_DIR, MODELS_DIR, WEB_DIR
-from .sanitize import StreamSanitizer, extract_reasoning_and_content
+from .sanitize import JsonEndDetector, StreamSanitizer, cut_role_leak, extract_reasoning_and_content
 
 DEFAULT_STOP_TOKENS = [
     "<end_of_turn>", "<start_of_turn>",
     "<|eot_id|>", "<|im_end|>", "<|im_start|>",
-    "<|turn>user", "<|turn>system", "<turn|>",
+    "<|turn>", "<turn|>", "<|end|>", "<|user|>", "<|endoftext|>",
+    # Small models sometimes start writing the next chat turn themselves (often right after the
+    # answer, without a newline: '...}USER: ASSISTANT: ...').
+    "USER:", "ASSISTANT:", "HUMAN:", "SYSTEM:",
+    "\nUser:", "\nHuman:", "\nAssistant:",
+    "\n### User", "\n### Instruction", "[INST]",
 ]
+
+
+def wants_json(body: Dict[str, Any]) -> bool:
+    response_format = body.get("response_format")
+    return isinstance(response_format, dict) and response_format.get("type") in ("json_object", "json_schema")
 
 CLIENT_ACTIVE_SEC = 90
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
@@ -57,6 +67,7 @@ def engine_setup_diagnostics() -> Dict[str, Any]:
     return {
         "gpu": data.get("gpu_info") or {},
         "attempts": data.get("engine_attempts") or [],
+        "gpu_engine": data.get("gpu_engine_attempt") or {},
     }
 
 
@@ -162,7 +173,9 @@ def build_generation_params(body: Dict[str, Any], fitted, max_tokens: int, llama
     if body.get("seed") is not None:
         optional["seed"] = int(body["seed"])
     response_format = body.get("response_format")
-    if isinstance(response_format, dict) and response_format.get("type") in ("json_object", "json_schema"):
+    # JSON requests are finished by the JSON end detector instead of a grammar: grammar sampling is
+    # slow with large vocabularies and breaks some chat templates. Clients can still opt in.
+    if body.get("grammar") is True and isinstance(response_format, dict) and response_format.get("type") in ("json_object", "json_schema"):
         optional["response_format"] = response_format
 
     accepted = _accepted_kwargs(getattr(llama, "create_chat_completion", None))
@@ -172,6 +185,85 @@ def build_generation_params(body: Dict[str, Any], fitted, max_tokens: int, llama
         elif key == "response_format":
             logger.warning("response_format is not supported by the installed engine; ignoring it")
     return params
+
+
+def collect_completion(llama, params: Dict[str, Any], json_mode: bool, prompt_tokens: int = 0) -> Dict[str, Any]:
+    """Non-streaming completion built from the engine's stream.
+
+    Reasoning is separated, invented chat turns are cut, and a JSON answer stops generating the
+    moment its top-level value is complete (saves time and prevents trailing garbage).
+    """
+    sanitizer = StreamSanitizer()
+    detector = JsonEndDetector() if json_mode else None
+    content_parts: List[str] = []
+    reasoning_parts: List[str] = []
+    finish_reason = "stop"
+    completion_tokens = 0
+    generator = llama.create_chat_completion(stream=True, **params)
+    if isinstance(generator, dict):
+        # Engines without streaming support return the whole completion at once.
+        result = _clean_message_content(generator)
+        for ch in result.get("choices") or []:
+            msg = ch.get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                text = msg["content"]
+                if detector is not None:
+                    end = detector.feed(text)
+                    if end >= 0:
+                        text = text[:end]
+                else:
+                    text = cut_role_leak(text)
+                msg["content"] = text
+        return result
+    try:
+        for chunk in generator:
+            choice0 = (chunk.get("choices") or [{}])[0] if isinstance(chunk, dict) else {}
+            delta = choice0.get("delta") or {}
+            piece = delta.get("content") if isinstance(delta, dict) else None
+            if isinstance(piece, str) and piece:
+                completion_tokens += 1
+                c, r = sanitizer.feed(piece)
+                if r:
+                    reasoning_parts.append(r)
+                if c:
+                    if detector is not None:
+                        end = detector.feed(c)
+                        if end >= 0:
+                            content_parts.append(c[:end])
+                            break
+                    content_parts.append(c)
+            if choice0.get("finish_reason"):
+                finish_reason = choice0["finish_reason"]
+                break
+    finally:
+        try:
+            generator.close()
+        except Exception:
+            pass
+    if detector is None or not detector.done:
+        tail_c, tail_r = sanitizer.finish()
+        content_parts.append(tail_c)
+        reasoning_parts.append(tail_r)
+    content = "".join(content_parts)
+    if not json_mode:
+        content = cut_role_leak(content)
+    content, extra_reasoning = extract_reasoning_and_content(content)
+    reasoning = "\n\n".join(p for p in ["".join(reasoning_parts).strip(), extra_reasoning] if p)
+    message: Dict[str, Any] = {"role": "assistant", "content": content}
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    return {
+        "id": f"chatcmpl-{int(time.time() * 1000)}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": "local",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "usage": {
+            "prompt_tokens": int(prompt_tokens),
+            "completion_tokens": completion_tokens,
+            "total_tokens": int(prompt_tokens) + completion_tokens,
+        },
+    }
 
 
 @asynccontextmanager
@@ -307,16 +399,26 @@ def create_app() -> FastAPI:
         headers = {
             "X-SilkSocial-Context": f"n_ctx={n_ctx}; prompt={report['prompt_tokens']}; dropped={report['dropped']}"
         }
+        json_mode = wants_json(body)
         client = req.client.host if req.client else "unknown"
         logger.info(
             f"Request from {client}: {len(messages)} messages, prompt {report['prompt_tokens']}/{n_ctx} tokens, "
-            f"stream={stream}{', json' if 'response_format' in params else ''}"
+            f"stream={stream}{', json' if json_mode else ''}"
         )
 
         if stream:
             job = GenerationJob(llama, params, engine.inference_lock, asyncio.get_running_loop())
             job.start()
             sanitizer = StreamSanitizer()
+            detector = JsonEndDetector() if json_mode else None
+
+            def finish_chunk(reason: str = "stop") -> str:
+                chunk = {
+                    "id": "chatcmpl-end",
+                    "object": "chat.completion.chunk",
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+                }
+                return f"data: {json.dumps(chunk)}\n\n"
 
             async def event_stream():
                 try:
@@ -325,6 +427,7 @@ def create_app() -> FastAPI:
                         if kind == "chunk":
                             choice0 = (payload.get("choices") or [{}])[0] if isinstance(payload, dict) else {}
                             delta = choice0.get("delta") if isinstance(choice0, dict) else None
+                            json_complete = False
                             if isinstance(delta, dict) and (
                                 isinstance(delta.get("content"), str) or bool(choice0.get("finish_reason"))
                             ):
@@ -339,7 +442,12 @@ def create_app() -> FastAPI:
                                     tail_c, tail_r = sanitizer.finish()
                                     content_delta += tail_c
                                     combined_reasoning += tail_r
-                                if not content_delta and not combined_reasoning and not choice0.get("finish_reason"):
+                                if detector is not None and content_delta:
+                                    end = detector.feed(content_delta)
+                                    if end >= 0:
+                                        content_delta = content_delta[:end]
+                                        json_complete = True
+                                if not content_delta and not combined_reasoning and not choice0.get("finish_reason") and not json_complete:
                                     continue
                                 new_delta = dict(delta)
                                 if content_delta:
@@ -350,10 +458,20 @@ def create_app() -> FastAPI:
                                     new_delta["reasoning_content"] = combined_reasoning
                                 choice0["delta"] = new_delta
                             yield f"data: {json.dumps(payload)}\n\n"
+                            if json_complete:
+                                # The requested JSON is complete: stop the model before it invents more.
+                                job.cancel.set()
+                                yield finish_chunk()
+                                yield "data: [DONE]\n\n"
+                                break
                         elif kind == "error":
                             yield f"data: {json.dumps({'error': {'message': payload, 'type': 'inference_error', 'code': 'inference_error'}})}\n\n"
                         else:
                             tail_c, tail_r = sanitizer.finish()
+                            if detector is not None and tail_c and not detector.done:
+                                end = detector.feed(tail_c)
+                                if end >= 0:
+                                    tail_c = tail_c[:end]
                             if tail_c or tail_r:
                                 tail_delta: Dict[str, Any] = {}
                                 if tail_c:
@@ -374,13 +492,15 @@ def create_app() -> FastAPI:
 
             return StreamingResponse(event_stream(), media_type="text/event-stream", headers=headers)
 
+        prompt_tokens = int(report["prompt_tokens"])
+
         def run_blocking():
+            # Generated as a stream internally, so a JSON answer can end the moment it is complete.
             with engine.inference_lock:
                 with engine.state_lock:
                     engine.gen_started_at = time.time()
                 try:
-                    result = llama.create_chat_completion(stream=False, **params)
-                    return _clean_message_content(result) if isinstance(result, dict) else result
+                    return collect_completion(llama, params, json_mode, prompt_tokens)
                 finally:
                     with engine.state_lock:
                         engine.gen_started_at = 0.0

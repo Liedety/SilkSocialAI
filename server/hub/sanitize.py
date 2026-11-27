@@ -231,3 +231,70 @@ class StreamSanitizer:
         if lower.startswith("<|start_header_id|>") and "<|end_header_id|>" not in lower and len(lower) < 64:
             return True
         return any(target.startswith(lower) and len(target) > len(lower) for target in _ALL_LOOKAHEAD_PREFIXES)
+
+
+# Where a small model starts writing the next chat turn itself ("USER: ...", "Human: ...").
+# Uppercase labels are cut anywhere (they follow the answer directly: '...}USER: ...'),
+# mixed-case ones only at the start of a line so ordinary prose is left alone.
+_ROLE_LEAK_RE = re.compile(
+    r"(?:USER|HUMAN|ASSISTANT|SYSTEM)[ \t]*:"
+    r"|(?:^|\n)[ \t]*(?:User|Human|Assistant|System|### ?(?:User|Instruction|Response))"
+    r"[ \t]*(?:\([^)\n]{0,40}\))?[ \t]*:",
+)
+
+
+def cut_role_leak(text: str) -> str:
+    """Drop everything from the first invented chat turn on (the model talking for the user)."""
+    if not text:
+        return ""
+    match = _ROLE_LEAK_RE.search(text)
+    if not match:
+        return text
+    return text[: match.start()].rstrip()
+
+
+class JsonEndDetector:
+    """Finds where the first complete top-level JSON value ends in a growing text.
+
+    Used to stop generation as soon as the JSON a client asked for is complete, so small models
+    cannot append an invented dialogue ("USER: ...") or a second answer after it, and no tokens
+    are wasted on that tail.
+    """
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.started = False
+        self.in_string = False
+        self.escape = False
+        self.done = False
+        self.consumed = 0
+
+    def feed(self, text: str) -> int:
+        """Consume more content; returns -1 while incomplete, else the index in [text] right after the JSON end."""
+        if self.done:
+            return 0
+        for i, ch in enumerate(text):
+            self.consumed += 1
+            if not self.started:
+                if ch in "{[":
+                    self.started = True
+                    self.depth = 1
+                continue
+            if self.in_string:
+                if self.escape:
+                    self.escape = False
+                elif ch == "\\":
+                    self.escape = True
+                elif ch == '"':
+                    self.in_string = False
+                continue
+            if ch == '"':
+                self.in_string = True
+            elif ch in "{[":
+                self.depth += 1
+            elif ch in "}]":
+                self.depth -= 1
+                if self.depth == 0:
+                    self.done = True
+                    return i + 1
+        return -1

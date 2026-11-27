@@ -274,8 +274,50 @@ WHEEL_RE = re.compile(
 
 
 OFFICIAL_CU124_INDEX = "https://abetlen.github.io/llama-cpp-python/whl/cu124/llama-cpp-python/"
-OFFICIAL_CU124_FALLBACK = "0.3.36"
+OFFICIAL_CU124_FALLBACK = "0.3.37"
+OFFICIAL_VULKAN_FALLBACK = "0.3.37"
+ABETLEN_RELEASES = "https://api.github.com/repos/abetlen/llama-cpp-python/releases?per_page=30"
 CUDA12_MIN_DRIVER = 527
+
+
+def has_vulkan_windows() -> bool:
+    """True when the Windows Vulkan loader is installed (shipped with every NVIDIA/AMD/Intel GPU driver)."""
+    if not IS_WINDOWS:
+        return False
+    return os.path.exists(r"C:\Windows\System32\vulkan-1.dll")
+
+
+def official_vulkan_candidate() -> Optional[dict]:
+    """Official abetlen Vulkan GPU build for Windows (-DGGML_NATIVE=off -DGGML_VULKAN=on).
+
+    Unlike the prebuilt CUDA wheels (which can emit AVX-512 instructions and crash with 0xC000001D
+    on CPUs without AVX-512), the Vulkan build uses the portable x86-64 CPU baseline, needs no CUDA
+    runtime download (~40 MB total), and runs on NVIDIA, AMD, and Intel GPUs with full VRAM offload.
+    """
+    version = OFFICIAL_VULKAN_FALLBACK
+    url = (
+        "https://github.com/abetlen/llama-cpp-python/releases/download/"
+        f"v{version}-vulkan/llama_cpp_python-{version}-py3-none-win_amd64.whl"
+    )
+    try:
+        releases = fetch_json(ABETLEN_RELEASES)
+        best = None
+        for rel in releases if isinstance(releases, list) else []:
+            tag = str(rel.get("tag_name") or "")
+            m = re.match(r"^v(\d+\.\d+\.\d+)-vulkan$", tag, re.IGNORECASE)
+            if not m:
+                continue
+            ver = m.group(1)
+            for asset in rel.get("assets") or []:
+                name = str(asset.get("name") or "")
+                if name.endswith("-win_amd64.whl") and ("-py3-" in name or f"-cp{sys.version_info.major}{sys.version_info.minor}-" in name):
+                    if best is None or version_tuple(ver) > version_tuple(best[0]):
+                        best = (ver, asset["browser_download_url"])
+        if best is not None:
+            version, url = best
+    except Exception:
+        pass
+    return {"url": url, "version": version, "cuda": "vulkan", "backend": "vulkan", "official": True, "sort": ()}
 
 
 def official_cuda_candidate() -> Optional[dict]:
@@ -369,11 +411,58 @@ def uninstall_engine():
     subprocess.run([sys.executable, "-m", "pip", "uninstall", "-y", "-q", "llama-cpp-python"], capture_output=True)
 
 
+WHEEL_DIR = DATA_DIR / "wheels"
+
+
+def download_wheel(url: str, attempts: int = 6) -> Optional[Path]:
+    """Download a wheel into a URL-scoped folder in data/wheels with resume support, so different
+    backends that share the same filename (e.g. v0.3.37-cu124 vs v0.3.37-vulkan) never collide."""
+    name = url.rsplit("/", 1)[-1].split("?", 1)[0]
+    if not name.endswith(".whl"):
+        return None
+    bucket = hashlib.sha256(url.encode("utf-8")).hexdigest()[:12]
+    target_dir = WHEEL_DIR / bucket
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / name
+    if target.exists() and target.stat().st_size > 0:
+        return target
+    part = target.with_suffix(".whl.part")
+    for attempt in range(1, attempts + 1):
+        have = part.stat().st_size if part.exists() else 0
+        headers = {"User-Agent": "SilkSocial-Hub"}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                status = getattr(resp, "status", 200)
+                total = resp.headers.get("Content-Length")
+                mode = "ab" if (have and status == 206) else "wb"
+                expected = (int(total) + (have if mode == "ab" else 0)) if total and total.isdigit() else 0
+                with open(part, mode) as f:
+                    shutil.copyfileobj(resp, f, length=1024 * 1024)
+            size = part.stat().st_size
+            if expected and size < expected:
+                raise IOError(f"incomplete download ({size} of {expected} bytes)")
+            os.replace(part, target)
+            return target
+        except Exception as e:
+            say(f"        download attempt {attempt}/{attempts} interrupted: {e}")
+    return None
+
+
 def install_windows_candidate(cand: dict) -> bool:
-    runtime = ["nvidia-cuda-runtime", "nvidia-cublas"] if cand["cuda"].startswith("13.") else ["nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12"]
-    pip("--prefer-binary", *runtime)
+    if cand.get("backend") != "vulkan":
+        runtime = ["nvidia-cuda-runtime", "nvidia-cublas"] if cand["cuda"].startswith("13.") else ["nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12"]
+        pip("--prefer-binary", *runtime)
+    local = download_wheel(cand["url"])
     uninstall_engine()
-    return pip("--upgrade", "--no-cache-dir", cand["url"], quiet=False)
+    if local is not None:
+        if pip("--upgrade", str(local), quiet=False):
+            return True
+        local.unlink(missing_ok=True)
+    # Fall back to letting pip fetch the URL itself (with its cache and retries).
+    return pip("--upgrade", "--retries", "8", "--timeout", "60", cand["url"], quiet=False)
 
 
 def install_cpu_engine() -> bool:
@@ -433,16 +522,38 @@ def gpu_fingerprint(gpu: Optional[dict]) -> str:
 
 
 # Bump when the candidate list changes, so an old "gave up" note does not block the new options.
-GPU_ATTEMPT_SCHEMA = 2
+GPU_ATTEMPT_SCHEMA = 4
+# A failed GPU engine search is retried automatically after this many hours (downloads are cached,
+# so a retry is cheap), so a temporary network or driver problem never pins the server to the CPU.
+GPU_RETRY_HOURS = 12
 
 
 def _gpu_gave_up(state: dict, fingerprint: str) -> bool:
     attempt = state.get("gpu_engine_attempt") or {}
-    return (
+    if not (
         attempt.get("fingerprint") == fingerprint
         and attempt.get("result") == "failed"
         and attempt.get("schema") == GPU_ATTEMPT_SCHEMA
-    )
+    ):
+        return False
+    import time
+
+    return time.time() - float(attempt.get("at") or 0) < GPU_RETRY_HOURS * 3600
+
+
+def _mark_gpu_attempt(state: dict, fingerprint: str, result: str):
+    import time
+
+    reasons = [
+        f"{a['label']}: {a['reason']}" for a in state.get("engine_attempts", []) if a.get("result") == "failed" and a.get("reason")
+    ]
+    state["gpu_engine_attempt"] = {
+        "fingerprint": fingerprint,
+        "result": result,
+        "schema": GPU_ATTEMPT_SCHEMA,
+        "at": time.time(),
+        "reasons": reasons[-6:],
+    }
 
 
 def ensure_engine(state: dict, repair: bool) -> dict:
@@ -475,9 +586,16 @@ def ensure_engine(state: dict, repair: bool) -> dict:
             record_attempt(state, f"installed engine {probe['version']}", "failed", reason)
             say(f"      The installed engine failed the check: {reason}")
         elif _gpu_gave_up(state, fingerprint):
-            record_attempt(state, "GPU engine search", "skipped", "already tried for this graphics card and driver; run --repair to retry")
-            say("      GPU engines were already tried for this graphics card and driver without success.")
-            say("      Run start-server.bat --repair to try them again.")
+            previous = "; ".join((state.get("gpu_engine_attempt") or {}).get("reasons") or [])[:300]
+            record_attempt(
+                state,
+                "GPU engine search",
+                "skipped",
+                f"tried recently without success, retried automatically after {GPU_RETRY_HOURS} h or with --repair"
+                + (f" (last errors: {previous})" if previous else ""),
+            )
+            say("      GPU engines were tried recently for this graphics card and driver without success.")
+            say(f"      They are retried automatically after {GPU_RETRY_HOURS} hours, or now with start-server.bat --repair.")
             skip_gpu = True
             if _verified_for(state, probe, gpu):
                 return probe
@@ -495,16 +613,28 @@ def ensure_engine(state: dict, repair: bool) -> dict:
         say(f"      GPU detected ({gpu['name']}) but the engine runs on CPU only. Looking for a GPU engine...")
 
     if use_gpu and not skip_gpu and platform.system() == "Windows":
-        candidates = windows_cuda_candidates(gpu)
+        candidates = list(windows_cuda_candidates(gpu))
+        if has_vulkan_windows():
+            vulkan = official_vulkan_candidate()
+            if vulkan:
+                # Try the portable Vulkan GPU build first: ~40 MB, works on RTX/GTX/AMD/Intel without
+                # AVX-512 crashes (0xC000001D), and supports Gemma 4 + Vision out of the box.
+                candidates = [vulkan] + candidates
         if not candidates:
             record_attempt(state, "GPU engine search", "failed", "no prebuilt build matches this graphics card, driver and Python version")
             say("      No prebuilt GPU engine matches this graphics card and driver.")
         for number, cand in enumerate(candidates, start=1):
-            say(f"      GPU engine option {number}/{len(candidates)}: llama-cpp-python {cand['version']} (CUDA {cand['cuda']})")
-            source = "official" if cand.get("official") else "prebuilt"
-            label = f"GPU engine {cand['version']} (CUDA {cand['cuda']}, {source})"
-            if cand.get("official"):
-                say("        This build includes the CUDA libraries: about 500 MB, one time.")
+            is_vulkan = cand.get("backend") == "vulkan"
+            if is_vulkan:
+                say(f"      GPU engine option {number}/{len(candidates)}: llama-cpp-python {cand['version']} (Vulkan GPU)")
+                label = f"GPU engine {cand['version']} (Vulkan, official)"
+                say("        Portable GPU build (~40 MB, works with NVIDIA/AMD/Intel drivers).")
+            else:
+                say(f"      GPU engine option {number}/{len(candidates)}: llama-cpp-python {cand['version']} (CUDA {cand['cuda']})")
+                source = "official" if cand.get("official") else "prebuilt"
+                label = f"GPU engine {cand['version']} (CUDA {cand['cuda']}, {source})"
+                if cand.get("official"):
+                    say("        This build includes the CUDA libraries: about 500 MB, one time.")
             if not install_windows_candidate(cand):
                 record_attempt(state, label, "failed", "the package could not be installed (pip error)")
                 say("        installation failed, trying the next option")
@@ -514,30 +644,37 @@ def ensure_engine(state: dict, repair: bool) -> dict:
                 record_attempt(state, label, "failed", probe.get("error", "the engine does not start"))
                 say(f"        does not start: {probe.get('error', 'unknown error')}")
                 continue
-            ok, reason = engine_selftest(bool(probe["gpu"]))
+            if not probe["gpu"]:
+                record_attempt(state, label, "failed", "the engine started without GPU offload")
+                say("        started without GPU offload, trying the next option")
+                continue
+            ok, reason = engine_selftest(True)
             if ok:
                 record_attempt(state, label, "ok")
-                _record(state, probe, gpu, f"cuda-{cand['cuda']}-{cand['version']}")
-                state["gpu_engine_attempt"] = {"fingerprint": fingerprint, "result": "ok", "schema": GPU_ATTEMPT_SCHEMA}
+                src_tag = f"vulkan-{cand['version']}" if is_vulkan else f"cuda-{cand['cuda']}-{cand['version']}"
+                _record(state, probe, gpu, src_tag)
+                _mark_gpu_attempt(state, fingerprint, "ok")
                 return probe
             record_attempt(state, label, "failed", reason)
             say(f"        failed the check: {reason}")
         if candidates:
-            state["gpu_engine_attempt"] = {"fingerprint": fingerprint, "result": "failed", "schema": GPU_ATTEMPT_SCHEMA}
+            _mark_gpu_attempt(state, fingerprint, "failed")
     elif use_gpu and not skip_gpu and platform.system() == "Linux":
         say("      Installing GPU engine (CUDA 12)")
         install_cuda_engine_linux()
         probe = probe_engine()
-        if probe["ok"]:
-            ok, reason = engine_selftest(bool(probe["gpu"]))
+        if probe["ok"] and probe["gpu"]:
+            ok, reason = engine_selftest(True)
             if ok:
                 record_attempt(state, "GPU engine (CUDA 12)", "ok")
                 _record(state, probe, gpu, "linux-cuda12")
-                state["gpu_engine_attempt"] = {"fingerprint": fingerprint, "result": "ok", "schema": GPU_ATTEMPT_SCHEMA}
+                _mark_gpu_attempt(state, fingerprint, "ok")
                 return probe
             record_attempt(state, "GPU engine (CUDA 12)", "failed", reason)
             say(f"        failed the check: {reason}")
-        state["gpu_engine_attempt"] = {"fingerprint": fingerprint, "result": "failed", "schema": GPU_ATTEMPT_SCHEMA}
+        else:
+            record_attempt(state, "GPU engine (CUDA 12)", "failed", probe.get("error") or "the engine started without GPU offload")
+        _mark_gpu_attempt(state, fingerprint, "failed")
 
     say("      Installing the CPU engine")
     install_cpu_engine()

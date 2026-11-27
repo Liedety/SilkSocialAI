@@ -1,7 +1,10 @@
 package ai.silksocial.app.ui.compose
 
 import ai.silksocial.app.R
+import ai.silksocial.app.data.db.AuthorKind
+import ai.silksocial.app.data.db.PostRow
 import ai.silksocial.app.data.repo.MediaStore
+import ai.silksocial.app.ui.components.BotAvatar
 import ai.silksocial.app.ui.components.Divider
 import ai.silksocial.app.ui.components.Field
 import ai.silksocial.app.ui.components.GifPickerSheet
@@ -49,9 +52,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +85,7 @@ private val HighlightTransformation = VisualTransformation { text ->
 }
 
 @Composable
-fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null) {
+fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null, quoteId: String? = null) {
     val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val profile by app.social.activeProfile.collectAsStateWithLifecycle()
@@ -88,6 +93,9 @@ fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null) {
     val replyTarget by remember(replyToId) {
         if (replyToId != null && !isEditing) app.social.post(replyToId) else kotlinx.coroutines.flow.flowOf(null)
     }.collectAsStateWithLifecycle(null)
+    val quoted by produceState<PostRow?>(null, quoteId, isEditing) {
+        value = if (!quoteId.isNullOrBlank() && !isEditing) app.social.quotedPost(quoteId) else null
+    }
 
     var text by remember { mutableStateOf("") }
     var imagePath by remember { mutableStateOf<String?>(null) }
@@ -123,7 +131,7 @@ fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null) {
     }
 
     val validPoll = !pollActive || pollOptions.count { it.isNotBlank() } >= 2
-    val canPublish = !busy && (text.isNotBlank() || imagePath != null) && validPoll
+    val canPublish = !busy && (text.isNotBlank() || imagePath != null || quoted != null) && validPoll
 
     Column(Modifier.fillMaxSize().background(Palette.Black).statusBarsPadding().navigationBarsPadding().imePadding()) {
         Row(
@@ -154,8 +162,8 @@ fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null) {
                         if (editId != null) {
                             app.social.editPost(editId, text)
                         } else {
-                            val opts = if (pollActive && replyToId == null) pollOptions.toList() else emptyList()
-                            app.social.publish(text, imagePath, opts, pollDurations[pollDurationIdx], replyTarget?.post)
+                            val opts = if (pollActive && replyToId == null && quoteId == null) pollOptions.toList() else emptyList()
+                            app.social.publish(text, imagePath, opts, pollDurations[pollDurationIdx], replyTarget?.post, quotedPostId = quoteId)
                         }
                         nav.back()
                     }
@@ -208,6 +216,28 @@ fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null) {
                                         .clickable { app.media.delete(path); imagePath = null },
                                     contentAlignment = Alignment.Center,
                                 ) { Icon(Lucide.X, null, tint = Palette.White, modifier = Modifier.size(16.dp)) }
+                            }
+                        }
+                    }
+                    quoted?.let { q ->
+                        Spacer(Modifier.height(12.dp))
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Palette.Surface)
+                                .border(BorderStroke(0.5.dp, Palette.Divider), RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (q.post.authorKind == AuthorKind.BOT) BotAvatar(q.bot, 18.dp) else ProfileAvatar(q.user, 18.dp)
+                                Spacer(Modifier.width(6.dp))
+                                val qName = q.bot?.name ?: q.user?.name ?: ""
+                                val qHandle = q.bot?.handle ?: q.user?.handle ?: ""
+                                Text(qName, style = TextStyles.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(" @$qHandle", style = TextStyles.bodySecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (q.post.text.isNotBlank()) {
+                                Text(q.post.text, style = TextStyles.bodySecondary, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                             }
                         }
                     }
@@ -284,7 +314,7 @@ fun ComposeScreen(nav: Nav, replyToId: String?, editId: String? = null) {
                         color = if (pollActive) Palette.Disabled else Palette.White,
                     )
                 }
-                if (replyToId == null) {
+                if (replyToId == null && quoteId == null) {
                     IconAction(
                         Lucide.ListChecks,
                         { if (imagePath == null) pollActive = !pollActive },

@@ -50,11 +50,15 @@ def link_cuda_dlls() -> Tuple[bool, str]:
 
     copied = 0
     for target in targets:
+        bundled_dir = target.name == "lib" and target.parent.name == "llama_cpp"
         for dll in dlls:
             dst = target / dll.name
             try:
-                if dst.exists() and dst.stat().st_size == dll.stat().st_size:
-                    continue
+                if dst.exists():
+                    # Never replace the CUDA libraries a GPU wheel ships next to llama.dll: they are the exact
+                    # versions it was built against. Elsewhere refresh only when the file differs.
+                    if bundled_dir or dst.stat().st_size == dll.stat().st_size:
+                        continue
                 shutil.copy2(dll, dst)
                 copied += 1
             except Exception:

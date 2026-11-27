@@ -1,6 +1,7 @@
 package ai.silksocial.app.ui.profile
 
 import ai.silksocial.app.R
+import ai.silksocial.app.data.db.AvatarKind
 import ai.silksocial.app.data.db.Persistence
 import ai.silksocial.app.data.db.UserProfileEntity
 import ai.silksocial.app.ui.components.BotAvatar
@@ -9,6 +10,7 @@ import ai.silksocial.app.ui.components.CenteredMessage
 import ai.silksocial.app.ui.components.Divider
 import ai.silksocial.app.ui.components.Field
 import ai.silksocial.app.ui.components.Format
+import ai.silksocial.app.ui.components.GeneratedAvatar
 import ai.silksocial.app.ui.components.IconAction
 import ai.silksocial.app.ui.components.PillButton
 import ai.silksocial.app.ui.components.PostCard
@@ -84,6 +86,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.composables.icons.lucide.ArrowLeft
@@ -95,10 +99,14 @@ import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Lucide
 import com.composables.icons.lucide.Mail
 import com.composables.icons.lucide.MapPin
+import com.composables.icons.lucide.Pencil
 import com.composables.icons.lucide.Plus
 import com.composables.icons.lucide.Trash2
 import com.composables.icons.lucide.UserPlus
 import com.composables.icons.lucide.Users
+import com.composables.icons.lucide.Volume2
+import com.composables.icons.lucide.VolumeX
+import com.composables.icons.lucide.X
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.absoluteValue
@@ -163,9 +171,11 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
     val posts by remember(targetId) { app.social.userPosts(targetId) }.collectAsStateWithLifecycle(emptyList())
     val replies by remember(targetId) { app.social.userReplies(targetId) }.collectAsStateWithLifecycle(emptyList())
     val likes by remember(targetId) { app.social.userLikes(targetId) }.collectAsStateWithLifecycle(emptyList())
+    val bookmarks by remember(targetId) { app.social.userBookmarks(targetId) }.collectAsStateWithLifecycle(emptyList())
     val actions = rememberPostActions(nav)
     var tab by rememberSaveable { mutableStateOf(0) }
     var showSwitcher by remember { mutableStateOf(false) }
+    var showGenAvatar by remember { mutableStateOf(false) }
     var deleteAccountTarget by remember { mutableStateOf<UserProfileEntity?>(null) }
 
     val isActive = profile?.id == activeId
@@ -176,7 +186,7 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
             detectHorizontalDragGestures(
                 onDragStart = { totalDrag = 0f },
                 onDragEnd = {
-                    if (totalDrag < -90f && tab < 2) tab++
+                    if (totalDrag < -90f && tab < 3) tab++
                     else if (totalDrag > 90f && tab > 0) tab--
                 },
                 onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
@@ -211,7 +221,12 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
                     ) {
                         Box(
                             Modifier.size(78.dp).clip(CircleShape).background(Palette.Black)
-                                .border(BorderStroke(3.dp, Palette.Black), CircleShape),
+                                .border(BorderStroke(3.dp, Palette.Black), CircleShape)
+                                .clickable(enabled = p != null) {
+                                    val av = p?.avatarPath?.takeIf { it.isNotBlank() }
+                                    if (av != null) nav.go(Routes.image(av))
+                                    else if (p != null) showGenAvatar = true
+                                },
                             contentAlignment = Alignment.Center,
                         ) { ProfileAvatar(p, 72.dp) }
                         if (p != null) {
@@ -258,7 +273,12 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
                     }
                 }
                 UnderlineTabs(
-                    listOf(stringResource(R.string.tab_posts), stringResource(R.string.tab_replies), stringResource(R.string.tab_likes)),
+                    listOf(
+                        stringResource(R.string.tab_posts),
+                        stringResource(R.string.tab_replies),
+                        stringResource(R.string.tab_likes),
+                        stringResource(R.string.tab_bookmarks),
+                    ),
                     tab, { tab = it },
                 )
             }
@@ -275,7 +295,8 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
                     val list = when (currentTab) {
                         0 -> posts
                         1 -> replies
-                        else -> likes
+                        2 -> likes
+                        else -> bookmarks
                     }
                     Column(Modifier.fillMaxWidth()) {
                         if (list.isEmpty()) {
@@ -284,7 +305,8 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
                                     when (currentTab) {
                                         0 -> R.string.no_posts_yet
                                         1 -> R.string.no_replies_yet
-                                        else -> R.string.no_likes_yet
+                                        2 -> R.string.no_likes_yet
+                                        else -> R.string.no_bookmarks_yet
                                     }
                                 ),
                             )
@@ -304,6 +326,15 @@ fun ProfileScreen(nav: Nav, profileId: Long) {
                     .size(56.dp).clip(CircleShape).background(Palette.White).clickable { nav.go(Routes.compose()) },
                 contentAlignment = Alignment.Center,
             ) { Icon(Lucide.Plus, null, tint = Palette.Black, modifier = Modifier.size(26.dp)) }
+        }
+        if (showGenAvatar && profile != null) {
+            val p = profile!!
+            GeneratedAvatarDialog(
+                seed = p.handle.hashCode().toLong() * 31,
+                name = p.name,
+                initials = true,
+                onDismiss = { showGenAvatar = false },
+            )
         }
     }
 
@@ -500,6 +531,7 @@ fun BotProfileScreen(nav: Nav, botId: String) {
     val replies by remember(botId) { app.social.botReplies(botId) }.collectAsStateWithLifecycle(emptyList())
     val actions = rememberPostActions(nav)
     var tab by rememberSaveable { mutableStateOf(0) }
+    var showGenAvatar by remember { mutableStateOf(false) }
 
     LaunchedEffect(bot?.id) {
         val b = bot
@@ -537,11 +569,37 @@ fun BotProfileScreen(nav: Nav, botId: String) {
                 ) {
                     Box(
                         Modifier.size(78.dp).clip(CircleShape).background(Palette.Black)
-                            .border(BorderStroke(3.dp, Palette.Black), CircleShape),
+                            .border(BorderStroke(3.dp, Palette.Black), CircleShape)
+                            .clickable(enabled = b != null) {
+                                val src = b?.avatarLocal?.takeIf { File(it).exists() }
+                                    ?: b?.avatarUrl?.takeIf { it.isNotBlank() }
+                                if (src != null) nav.go(Routes.image(src))
+                                else if (b != null) showGenAvatar = true
+                            },
                         contentAlignment = Alignment.Center,
                     ) { BotAvatar(b, 72.dp) }
                     if (b != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape)
+                                    .border(BorderStroke(1.dp, Palette.Outline), CircleShape)
+                                    .clickable { nav.go(Routes.botEditor(b.id)) },
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Lucide.Pencil, null, tint = Palette.White, modifier = Modifier.size(16.dp)) }
+                            Box(
+                                Modifier.size(36.dp).clip(CircleShape)
+                                    .background(if (b.muted) Palette.White else Color.Transparent)
+                                    .border(BorderStroke(1.dp, if (b.muted) Palette.White else Palette.Outline), CircleShape)
+                                    .clickable { scope.launch { app.social.toggleMuteBot(b.id) } },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (b.muted) Lucide.Volume2 else Lucide.VolumeX,
+                                    null,
+                                    tint = if (b.muted) Palette.Black else Palette.White,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                             Box(
                                 Modifier.size(36.dp).clip(CircleShape)
                                     .border(BorderStroke(1.dp, Palette.Outline), CircleShape)
@@ -574,6 +632,15 @@ fun BotProfileScreen(nav: Nav, botId: String) {
                         if (followsYou) {
                             Text(
                                 stringResource(R.string.follows_you),
+                                style = TextStyles.small.copy(color = Palette.White, fontSize = 11.sp),
+                                modifier = Modifier.padding(start = 8.dp)
+                                    .border(BorderStroke(0.5.dp, Palette.Outline), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (b.muted) {
+                            Text(
+                                stringResource(R.string.bot_muted_badge),
                                 style = TextStyles.small.copy(color = Palette.White, fontSize = 11.sp),
                                 modifier = Modifier.padding(start = 8.dp)
                                     .border(BorderStroke(0.5.dp, Palette.Outline), RoundedCornerShape(4.dp))
@@ -637,5 +704,31 @@ fun BotProfileScreen(nav: Nav, botId: String) {
             }
         }
         item { Spacer(Modifier.height(48.dp)) }
+    }
+    if (showGenAvatar && bot != null) {
+        val b = bot!!
+        GeneratedAvatarDialog(
+            seed = b.avatarSeed,
+            name = b.name,
+            initials = b.avatarKind == AvatarKind.INITIALS,
+            onDismiss = { showGenAvatar = false },
+        )
+    }
+}
+
+@Composable
+private fun GeneratedAvatarDialog(seed: Long, name: String, initials: Boolean, onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier.fillMaxSize().background(Palette.Black).clickable(onClick = onDismiss),
+        ) {
+            GeneratedAvatar(seed, name, initials, 260.dp, Modifier.align(Alignment.Center))
+            Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp)) {
+                IconAction(Lucide.X, onDismiss)
+            }
+        }
     }
 }

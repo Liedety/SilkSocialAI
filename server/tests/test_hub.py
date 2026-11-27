@@ -323,6 +323,50 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(build_profile(make_hw(vram_gb=0))["tier"], "cpu")
 
 
+class JsonEndAndRoleLeakTests(unittest.TestCase):
+    def test_vision_handler_uses_model_template_before_vicuna_fallback(self):
+        gemma4 = engine_mod.vision_handler_candidates({"arch": "gemma4", "name": ""}, {"projector_type": "gemma4v"}, "Gemma-4-E4B-Q4_K_M.gguf")
+        self.assertEqual(gemma4[:2], ["Gemma4ChatHandler", "MTMDChatHandler"])
+        self.assertEqual(gemma4[-1], "Llava15ChatHandler")
+        unknown = engine_mod.vision_handler_candidates({"arch": "mistral3", "name": ""}, {"projector_type": "pixtral"}, "x.gguf")
+        self.assertLess(unknown.index("MTMDChatHandler"), unknown.index("Llava15ChatHandler"))
+    def test_gpu_fallbacks_keep_layers_on_gpu_before_cpu(self):
+        plan = {
+            "n_ctx": 16384, "n_gpu_layers": -1, "layers_gpu": 42, "n_layer": 42, "offload": "full",
+            "flash_attn": True, "type_k": 8, "type_v": 8, "kv_type": "q8_0", "n_threads": 8,
+        }
+        attempts = engine_mod.Engine()._attempts(plan)
+        offloads = [a[1] for a in attempts]
+        # Context shrinks first while every layer stays on the GPU.
+        self.assertEqual(attempts[1][0]["n_gpu_layers"], -1)
+        self.assertLess(attempts[1][0]["n_ctx"], 16384)
+        # The processor is only the final fallback.
+        self.assertEqual(offloads[-1], "none")
+        self.assertEqual(offloads.count("none"), 1)
+        self.assertGreaterEqual(len([o for o in offloads if o != "none"]), 5)
+
+    def test_detects_end_of_object_across_chunks_ignoring_braces_in_strings(self):
+        d = sanitize.JsonEndDetector()
+        self.assertEqual(d.feed('{"t":"a } { b'), -1)
+        self.assertEqual(d.feed('\\" }"'), -1)
+        end = d.feed(', "x":[1,{"y":2}]}\nUSER: hi')
+        self.assertTrue(d.done)
+        self.assertEqual(', "x":[1,{"y":2}]}\nUSER: hi'[:end], ', "x":[1,{"y":2}]}')
+
+    def test_text_before_json_is_ignored(self):
+        d = sanitize.JsonEndDetector()
+        text = 'вот ответ: {"a":1} и ещё'
+        end = d.feed(text)
+        self.assertEqual(text[:end], 'вот ответ: {"a":1}')
+
+    def test_cut_role_leak(self):
+        self.assertEqual(sanitize.cut_role_leak("ну латте\nUSER: kot: а ты?"), "ну латте")
+        self.assertEqual(sanitize.cut_role_leak('{"a":1}USER: ASSISTANT: ещё'), '{"a":1}')
+        self.assertEqual(sanitize.cut_role_leak("ок\nHuman (@kot): привет"), "ок")
+        self.assertEqual(sanitize.cut_role_leak("user: это ник в тексте"), "user: это ник в тексте")
+        self.assertEqual(sanitize.cut_role_leak("обычный текст"), "обычный текст")
+
+
 class SanitizeTests(unittest.TestCase):
     @staticmethod
     def stream(chunks):

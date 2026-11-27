@@ -4,42 +4,43 @@ import kotlin.math.exp
 import kotlin.random.Random
 
 enum class Length(val hint: String, val maxChars: Int) {
-    VERY_SHORT("VERY SHORT: 1-40 characters (a reaction, a few words)", 60),
-    SHORT("SHORT: 40-140 characters (one thought)", 180),
-    MEDIUM("MEDIUM: 140-350 characters (2-4 sentences)", 450),
-    LONG("LONG: 350-900 characters (a story or argument, can have paragraphs)", 1100),
-    VERY_LONG("VERY LONG: 900-1800 characters (a longread or a mini thread with several paragraphs)", 2000),
+    VERY_SHORT("1-40 chars", 60),
+    SHORT("40-140 chars", 180),
+    MEDIUM("140-350 chars", 450),
+    LONG("350-900 chars, paragraphs ok", 1100),
+    VERY_LONG("900-1800 chars, several paragraphs", 2000),
 }
 
 enum class PostKind(val hint: String) {
-    OPINION("an opinion"),
-    HOT_TAKE("a provocative hot take"),
-    QUESTION("a question to followers"),
-    JOKE("a joke or a funny observation"),
-    STORY("a personal story from life"),
-    NEWS("news or an update about something that happened"),
-    RANT("a rant or complaint"),
-    ADVICE("advice or a life hack"),
-    TREND("a reaction to a current trend"),
-    OBSERVATION("a random everyday observation"),
-    SHITPOST("an absurd shitpost"),
-    POLL("a poll with 2-4 options"),
-    ANNOUNCEMENT("an announcement about their own life or project"),
-    CONFESSION("a confession or an unpopular opinion"),
+    OPINION("clear standalone opinion, name the subject"),
+    HOT_TAKE("unpopular standalone take, name the subject"),
+    QUESTION("question to followers"),
+    JOKE("joke / funny observation"),
+    STORY("personal story"),
+    NEWS("news or update"),
+    RANT("rant"),
+    ADVICE("advice / life hack"),
+    TREND("commentary on a specific current trend, name it clearly"),
+    OBSERVATION("everyday observation"),
+    SHITPOST("absurd shitpost"),
+    POLL("poll with 2-4 options"),
+    ANNOUNCEMENT("news about own life or project"),
+    CONFESSION("confession / unpopular opinion"),
 }
 
+/** Reply angles. Hints are kept short: they are sent once per reply slot. */
 enum class Stance(val hint: String) {
-    COMPLIMENT("gives a simple, natural compliment or warm impression about the post/photo/person (e.g. 'мило выглядишь', 'крутой вайб', 'красиво вышло', 'огонь')"),
-    CASUAL_OPINION("shares a plain, direct personal opinion on the post without overthinking or lecturing"),
-    AGREE("resonates with the post's mood and adds a sharp relatable thought"),
-    DISAGREE("pushes back or disagrees candidly (if the post is personal/photo, gives an honest blunt take instead of arguing randomly)"),
-    JOKE("matches the post's vibe with dry modern irony or plays along with the bit (if the post is genuinely sad/serious, switches to quiet comfort instead of cringe joking)"),
-    QUESTION("asks a concrete, natural follow-up question about a specific detail in the post"),
-    SUPPORT("backs the author naturally without sounding cheesy or therapist-like"),
-    TROLL("sarcastic dunk, edgy tease or dismissive reply matching internet banter"),
-    STORY("drops a short matching personal experience in the same mood"),
-    CORRECT("nitpicks a detail or adds a 'well actually' / context note"),
-    REACTION("very short impulsive reaction fitting the exact mood of the post"),
+    COMPLIMENT("short natural compliment"),
+    CASUAL_OPINION("plain opinion"),
+    AGREE("agrees, adds own thought"),
+    DISAGREE("disagrees candidly"),
+    JOKE("joke / plays along (comfort if the post is sad)"),
+    QUESTION("asks something casual"),
+    SUPPORT("supports, not cheesy"),
+    TROLL("sarcastic tease"),
+    STORY("\"same\" + own short experience"),
+    CORRECT("nitpick / well actually"),
+    REACTION("quick gut reaction"),
 }
 
 enum class TopicSource { PERSONA, TREND, USER_INTEREST, EVENT }
@@ -68,7 +69,7 @@ object ContentPlanner {
     private val kindWeights = mapOf(
         PostKind.OPINION to 14.0, PostKind.HOT_TAKE to 9.0, PostKind.QUESTION to 8.0, PostKind.JOKE to 11.0,
         PostKind.STORY to 9.0, PostKind.NEWS to 6.0, PostKind.RANT to 8.0, PostKind.ADVICE to 5.0,
-        PostKind.TREND to 6.0, PostKind.OBSERVATION to 10.0, PostKind.SHITPOST to 6.0, PostKind.POLL to 3.0,
+        PostKind.TREND to 3.0, PostKind.OBSERVATION to 10.0, PostKind.SHITPOST to 6.0, PostKind.POLL to 3.0,
         PostKind.ANNOUNCEMENT to 3.0, PostKind.CONFESSION to 4.0,
     )
 
@@ -109,7 +110,7 @@ object ContentPlanner {
             TopicSource.PERSONA -> personaTopics.randomOrNull(rnd) ?: Topics.all.random(rnd)
             TopicSource.TREND -> "#" + trends.random(rnd)
             TopicSource.USER_INTEREST -> userTopics.random(rnd)
-            TopicSource.EVENT -> "something that just happened in the world or in their life"
+            TopicSource.EVENT -> "a specific small moment from their day"
         }
         val kind = pickKind(rnd, archetype)
         var length = pickLength(rnd, globalBias, personaBias)

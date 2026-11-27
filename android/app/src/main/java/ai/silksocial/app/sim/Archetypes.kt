@@ -97,26 +97,22 @@ object Archetypes {
         "Manchester", "Seattle", "Miami", "Melbourne", "Amsterdam", "Lisbon", "Tokyo", "Denver", "Atlanta",
     )
 
-    private val nickStyles = listOf(
-        "casual internet nickname or lowercase wordplay (NOT a real passport name; e.g. 'вечно сонный', 'кислый кефир', 'недосып', 'сырный соус', 'voidcat', 'dusk', 'mori')",
-        "short 1-word alias or stylized online handle (NOT a real full name; e.g. 'kuro', 'мята', 'хруст', 'sable', 'пепел', 'n0va', 'тень', 'lofi')",
-        "ironic/funny lowercase display name or short phrase (NOT a real name; e.g. 'чай без сахара', 'сплю на ходу', 'баг в проде', 'не трогай', 'ночной дожор', '3am goblin')",
-        "aesthetic/subculture nickname (NOT a real name; e.g. 'лунный кот', 'ветер в голове', 'sora', 'plum', 'снег в июле', 'rainy', 'тихий омут')",
-        "weird meme or random object nickname (NOT a real name; e.g. 'табуретка', 'картошка фри', 'лампочка', 'кефир 1%', 'сухарик', 'toast')",
-    )
-
     private val formalArchetypes = setOf("journalist", "scientist", "doctor", "psychologist", "founder", "investor", "news_account", "brand")
 
-    private fun pickNameStyle(arch: Archetype, rnd: Random): String {
+    private fun pickNameStyle(arch: Archetype, rnd: Random, language: String): String {
         if (arch.id == "news_account" || arch.id == "brand") {
-            return "short catchy channel/page/brand name (NOT a person's name)"
+            return "short media or brand name"
         }
         val r = rnd.nextFloat()
+        if (arch.id in formalArchetypes && r < 0.55f) {
+            return "real first and last name"
+        }
+        val roll = rnd.nextFloat()
         return when {
-            arch.id in formalArchetypes && r < 0.55f -> "real name or first name with a niche handle"
-            r < 0.78f -> nickStyles[rnd.nextInt(nickStyles.size)]
-            r < 0.93f -> "just a casual lowercase first name or short diminutive with an unrelated internet @handle (NO last name; e.g. 'аня', 'саша', 'димка', 'лера', 'kate', 'max')"
-            else -> "real first name (last name optional)"
+            roll < 0.40f -> "normal casual first name"
+            roll < 0.65f -> "realistic first name + surname or initial"
+            roll < 0.90f -> "short clean 1-word internet alias"
+            else -> "casual lowercase diminutive first name"
         }
     }
 
@@ -149,9 +145,9 @@ object Archetypes {
         val relevant = standard.filter { a -> a.topics.any { it in userTopics } }
         val used = mutableSetOf<String>()
 
-        // Guarantee at least 1-2 bio-matched personas per page when user wrote a bio and personalization is active.
-        val bioMatchTarget = if (hasUserBio && personalization >= 0.25f) {
-            ((count * personalization * 0.55f).toInt()).coerceIn(1, (count + 1) / 2)
+        // Scale bio/niche-matched personas smoothly with the personalization slider (0% -> 0, 60% -> ~half, 100% -> ~85-100%).
+        val bioMatchTarget = if (hasUserBio && personalization >= 0.2f) {
+            kotlin.math.round(count * personalization * 0.85f).toInt().coerceIn(1, count)
         } else 0
         val bioIndices = (0 until count).shuffled(rnd).take(bioMatchTarget).toSet()
 
@@ -173,7 +169,7 @@ object Archetypes {
                     place = place,
                     topics = topics,
                     voice = voice,
-                    nameStyle = pickNameStyle(baseArch, rnd),
+                    nameStyle = pickNameStyle(baseArch, rnd, language),
                     matchUserBio = true,
                 )
             } else {
@@ -183,7 +179,7 @@ object Archetypes {
                 used += a.id
                 val extra = Topics.all[rnd.nextInt(Topics.all.size)]
                 val topics = (a.topics.shuffled(rnd).take(3) + if (rnd.nextFloat() < 0.35f) listOf(extra) else emptyList()).distinct()
-                PersonaSeed(a, rnd.nextInt(a.ages.first, a.ages.last + 1), place, topics, voice, pickNameStyle(a, rnd), matchUserBio = false)
+                PersonaSeed(a, rnd.nextInt(a.ages.first, a.ages.last + 1), place, topics, voice, pickNameStyle(a, rnd, language), matchUserBio = false)
             }
         }
     }

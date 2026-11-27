@@ -16,7 +16,7 @@ const val BOT_COLS = "b.id AS b_id, b.handle AS b_handle, b.name AS b_name, b.bi
     "b.avatarHint AS b_avatarHint, b.avatarSeed AS b_avatarSeed, b.avatarUrl AS b_avatarUrl, " +
     "b.avatarLocal AS b_avatarLocal, b.bannerSeed AS b_bannerSeed, b.persistence AS b_persistence, " +
     "b.relationNote AS b_relationNote, b.createdAt AS b_createdAt, b.lastActiveAt AS b_lastActiveAt, " +
-    "b.ownerProfileId AS b_ownerProfileId"
+    "b.ownerProfileId AS b_ownerProfileId, b.muted AS b_muted, b.customPrompt AS b_customPrompt"
 
 const val USER_COLS = "u.id AS u_id, u.handle AS u_handle, u.name AS u_name, u.bio AS u_bio, " +
     "u.avatarPath AS u_avatarPath, u.bannerPath AS u_bannerPath, u.followers AS u_followers, " +
@@ -27,7 +27,8 @@ const val POLL_COLS = "pl.postId AS pl_postId, pl.options AS pl_options, pl.vote
 
 const val POST_ROW_SELECT = "SELECT p.*, " + BOT_COLS + ", " + USER_COLS + ", " + POLL_COLS + ", " +
     "EXISTS(SELECT 1 FROM actions a WHERE a.postId = p.id AND a.profileId = :pid AND a.kind = 0) AS liked, " +
-    "EXISTS(SELECT 1 FROM actions a WHERE a.postId = p.id AND a.profileId = :pid AND a.kind = 1) AS reposted " +
+    "EXISTS(SELECT 1 FROM actions a WHERE a.postId = p.id AND a.profileId = :pid AND a.kind = 1) AS reposted, " +
+    "EXISTS(SELECT 1 FROM actions a WHERE a.postId = p.id AND a.profileId = :pid AND a.kind = 2) AS bookmarked " +
     "FROM posts p " +
     "LEFT JOIN bots b ON p.authorKind = 0 AND b.id = p.authorId " +
     "LEFT JOIN profiles u ON p.authorKind = 1 AND u.id = p.profileId " +
@@ -41,6 +42,7 @@ data class PostRow(
     @Embedded(prefix = "pl_") val poll: PollEntity?,
     val liked: Boolean,
     val reposted: Boolean,
+    val bookmarked: Boolean = false,
 )
 
 @Dao
@@ -129,14 +131,37 @@ interface BotDao {
     @Query("SELECT * FROM bots WHERE ownerProfileId = :pid AND persistence = 2")
     suspend fun saved(pid: Long): List<BotEntity>
 
-    @Query("SELECT * FROM bots WHERE ownerProfileId = :pid AND persistence >= :minLevel ORDER BY RANDOM() LIMIT :limit")
+    @Query("SELECT * FROM bots WHERE ownerProfileId = :pid AND persistence >= :minLevel AND muted = 0 ORDER BY RANDOM() LIMIT :limit")
     suspend fun random(pid: Long, limit: Int, minLevel: Int = 0): List<BotEntity>
+
+    @Query("UPDATE bots SET muted = :muted WHERE id = :id")
+    suspend fun setMuted(id: String, muted: Boolean)
+
+    @Query("SELECT * FROM bots WHERE ownerProfileId = :pid AND (name LIKE '%' || :q || '%' OR handle LIKE '%' || :q || '%' OR bio LIKE '%' || :q || '%' OR interests LIKE '%' || :q || '%') ORDER BY persistence DESC, followers DESC LIMIT :limit")
+    suspend fun search(pid: Long, q: String, limit: Int = 30): List<BotEntity>
+
+    @Query("SELECT * FROM bots WHERE ownerProfileId = :pid AND muted = 0 ORDER BY persistence DESC, lastActiveAt DESC LIMIT :limit")
+    suspend fun explorePeople(pid: Long, limit: Int = 20): List<BotEntity>
 
     @Query("SELECT * FROM bots WHERE ownerProfileId = :pid ORDER BY createdAt DESC LIMIT :limit")
     suspend fun recent(pid: Long, limit: Int): List<BotEntity>
 
+    @Query("SELECT name FROM bots WHERE ownerProfileId = :pid ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun recentNames(pid: Long, limit: Int): List<String>
+
+    /** Topic avatars created before profile-picture search (their hint has no "pfp" marker). */
+    @Query("SELECT * FROM bots WHERE avatarKind = 'topic' AND avatarHint NOT LIKE '%pfp%' LIMIT :limit")
+    suspend fun legacyTopicAvatars(limit: Int): List<BotEntity>
+
+    /** Bots that replied directly under [postId] (so the same persona does not reply again as a "new" voice). */
+    @Query("SELECT DISTINCT authorId FROM posts WHERE replyToId = :postId AND authorKind = 0")
+    suspend fun repliedUnder(postId: String): List<String>
+
     @Query("SELECT COUNT(*) FROM bots WHERE ownerProfileId = :pid AND persistence = :level")
     suspend fun countByLevel(pid: Long, level: Int): Int
+
+    @Query("SELECT COUNT(*) FROM bots WHERE ownerProfileId = :pid")
+    suspend fun countForProfile(pid: Long): Int
 
     @Query("SELECT COUNT(*) FROM bots")
     fun observeCount(): Flow<Int>
@@ -157,6 +182,12 @@ interface BotDao {
 
     @Query("DELETE FROM bots WHERE id IN (:ids)")
     suspend fun delete(ids: List<String>)
+
+    @Query("SELECT * FROM bots WHERE ownerProfileId = :pid AND avatarUrl IS NOT NULL AND avatarUrl != '' ORDER BY lastActiveAt DESC LIMIT :limit")
+    fun observeBotsWithInternetAvatars(pid: Long, limit: Int = 500): Flow<List<BotEntity>>
+
+    @Query("UPDATE bots SET avatarUrl = NULL, avatarLocal = NULL, avatarKind = 'generated' WHERE id = :id")
+    suspend fun clearAvatar(id: String)
 
     @Query("DELETE FROM bots WHERE ownerProfileId = :pid")
     suspend fun deleteForProfile(pid: Long)
@@ -188,18 +219,24 @@ interface PostDao {
     @Query(POST_ROW_SELECT + "WHERE p.id IN (:ids)")
     suspend fun rows(ids: List<String>, pid: Long): List<PostRow>
 
-    @Query(POST_ROW_SELECT + "WHERE p.feedSlot IS NOT NULL AND p.replyToId IS NULL AND p.feedProfileId = :pid ORDER BY p.feedSlot ASC")
+    @Query(POST_ROW_SELECT + "WHERE p.feedSlot IS NOT NULL AND p.replyToId IS NULL AND p.feedProfileId = :pid AND p.hidden = 0 AND (p.authorKind = 1 OR COALESCE(b.muted, 0) = 0) ORDER BY p.feedSlot ASC")
     fun observeForYou(pid: Long): Flow<List<PostRow>>
 
     @Query(
-        POST_ROW_SELECT + "WHERE p.replyToId IS NULL AND (" +
-            "(p.authorKind = 0 AND p.authorId IN (SELECT botId FROM follows WHERE profileId = :pid)) " +
+        POST_ROW_SELECT + "WHERE p.replyToId IS NULL AND p.hidden = 0 AND (" +
+            "(p.authorKind = 0 AND COALESCE(b.muted, 0) = 0 AND p.authorId IN (SELECT botId FROM follows WHERE profileId = :pid)) " +
             "OR (p.authorKind = 1 AND p.profileId = :pid)) ORDER BY p.createdAt DESC LIMIT :limit"
     )
     fun observeFollowing(pid: Long, limit: Int): Flow<List<PostRow>>
 
-    @Query(POST_ROW_SELECT + "WHERE p.replyToId = :postId ORDER BY p.createdAt ASC")
+    @Query(POST_ROW_SELECT + "WHERE p.replyToId = :postId AND p.hidden = 0 ORDER BY p.createdAt ASC")
     fun observeReplies(postId: String, pid: Long): Flow<List<PostRow>>
+
+    @Query(POST_ROW_SELECT + "WHERE p.replyToId IN (:parentIds) AND p.hidden = 0 ORDER BY p.createdAt ASC")
+    fun observeRepliesOf(parentIds: List<String>, pid: Long): Flow<List<PostRow>>
+
+    @Query(POST_ROW_SELECT + "WHERE p.id = :id LIMIT 1")
+    suspend fun rowOnce(id: String, pid: Long): PostRow?
 
     @Query(POST_ROW_SELECT + "WHERE p.authorKind = 1 AND p.profileId = :pid AND p.replyToId IS NULL ORDER BY p.createdAt DESC")
     fun observeUserPosts(pid: Long): Flow<List<PostRow>>
@@ -212,6 +249,21 @@ interface PostDao {
             "ORDER BY la.createdAt DESC"
     )
     fun observeLiked(pid: Long): Flow<List<PostRow>>
+
+    @Query(
+        POST_ROW_SELECT + "JOIN actions ba ON ba.postId = p.id AND ba.profileId = :pid AND ba.kind = 2 " +
+            "ORDER BY ba.createdAt DESC"
+    )
+    fun observeBookmarked(pid: Long): Flow<List<PostRow>>
+
+    @Query("UPDATE posts SET hidden = 1 WHERE id = :id")
+    suspend fun hide(id: String)
+
+    @Query(
+        POST_ROW_SELECT + "WHERE p.feedProfileId = :pid AND p.hidden = 0 AND (p.authorKind = 1 OR COALESCE(b.muted, 0) = 0) " +
+            "AND (p.text LIKE '%' || :q || '%' OR p.hashtags LIKE '%' || :q || '%') ORDER BY p.createdAt DESC LIMIT :limit"
+    )
+    suspend fun search(pid: Long, q: String, limit: Int = 50): List<PostRow>
 
     @Query(POST_ROW_SELECT + "WHERE p.authorKind = 0 AND p.authorId = :botId AND p.replyToId IS NULL ORDER BY p.createdAt DESC")
     fun observeBotPosts(botId: String, pid: Long): Flow<List<PostRow>>
@@ -227,6 +279,23 @@ interface PostDao {
 
     @Query("SELECT * FROM posts WHERE authorKind = 1 AND profileId = :pid AND replyToId IS NULL ORDER BY createdAt DESC LIMIT :limit")
     suspend fun recentByUser(pid: Long, limit: Int): List<PostEntity>
+
+    @Query("SELECT COUNT(*) FROM posts WHERE authorKind = 1 AND profileId = :pid")
+    suspend fun userContentCount(pid: Long): Int
+
+    /** Bots whose posts the human replied to recently, newest first. */
+    @Query(
+        "SELECT p.authorId AS botId, u.text AS text FROM posts u JOIN posts p ON u.replyToId = p.id " +
+            "WHERE u.authorKind = 1 AND u.profileId = :pid AND p.authorKind = 0 ORDER BY u.createdAt DESC LIMIT :limit"
+    )
+    suspend fun userReplyTargets(pid: Long, limit: Int): List<UserReplyTarget>
+
+    /** Bots whose posts the human liked or reposted recently, newest first. */
+    @Query(
+        "SELECT p.authorId AS botId, p.text AS text FROM actions a JOIN posts p ON p.id = a.postId " +
+            "WHERE a.profileId = :pid AND p.authorKind = 0 ORDER BY a.createdAt DESC LIMIT :limit"
+    )
+    suspend fun userLikedBotPosts(pid: Long, limit: Int): List<UserReplyTarget>
 
     @Query("SELECT MIN(feedSlot) FROM posts WHERE feedProfileId = :pid AND feedSlot IS NOT NULL")
     suspend fun minSlot(pid: Long): Long?
@@ -255,6 +324,13 @@ interface PostDao {
     @Query("UPDATE posts SET generatedReplies = generatedReplies + :delta WHERE id = :id")
     suspend fun addGenerated(id: String, delta: Int)
 
+    /** Self-heal: the generated counter equals the replies that really exist (they may have been cleaned up). */
+    @Query("UPDATE posts SET generatedReplies = (SELECT COUNT(*) FROM posts c WHERE c.replyToId = :id) WHERE id = :id")
+    suspend fun resyncGenerated(id: String)
+
+    @Query("SELECT COUNT(*) FROM posts WHERE replyToId = :id")
+    suspend fun replyCount(id: String): Int
+
     @Query("UPDATE posts SET replies = MAX(replies, generatedReplies) WHERE id IN (:ids)")
     suspend fun syncReplyCounts(ids: List<String>)
 
@@ -266,6 +342,12 @@ interface PostDao {
 
     @Query("UPDATE posts SET imagePath = :path, imageDescription = COALESCE(:description, imageDescription) WHERE id = :id")
     suspend fun setImagePath(id: String, path: String, description: String? = null)
+
+    @Query("SELECT * FROM posts WHERE feedProfileId = :pid AND authorKind = 0 AND imagePath IS NOT NULL AND imagePath != '' ORDER BY createdAt DESC LIMIT :limit")
+    fun observeBotMediaPosts(pid: Long, limit: Int = 500): Flow<List<PostEntity>>
+
+    @Query("UPDATE posts SET imagePath = NULL, imageDescription = NULL WHERE id = :id")
+    suspend fun clearImage(id: String)
 
     @Query("SELECT hashtags FROM posts WHERE feedProfileId = :pid AND createdAt > :since AND hashtags != ''")
     suspend fun hashtagsSince(pid: Long, since: Long): List<String>
@@ -510,6 +592,9 @@ interface TaskDao {
     @Query("SELECT EXISTS(SELECT 1 FROM tasks WHERE dedupeKey = :key)")
     suspend fun exists(key: String): Boolean
 
+    @Query("SELECT EXISTS(SELECT 1 FROM tasks WHERE substr(dedupeKey, 1, length(:prefix)) = :prefix)")
+    suspend fun existsPrefix(prefix: String): Boolean
+
     @Query("DELETE FROM tasks WHERE dedupeKey IN (:keys)")
     suspend fun deleteByKeys(keys: List<String>)
 
@@ -550,6 +635,9 @@ interface ChatDao {
 
     @Query("SELECT botId FROM chats WHERE profileId = :pid")
     suspend fun chatBotIds(pid: Long): List<String>
+
+    @Query("SELECT * FROM chats WHERE profileId = :pid AND status = 0 ORDER BY lastMessageAt ASC")
+    suspend fun activeChats(pid: Long): List<ChatEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insert(chat: ChatEntity): Long
@@ -592,6 +680,21 @@ interface ChatMessageDao {
 
     @Query("UPDATE chat_messages SET imagePath = :path WHERE id = :id")
     suspend fun setImagePath(id: String, path: String)
+
+    @Query("SELECT m.* FROM chat_messages m INNER JOIN chats c ON c.id = m.chatId WHERE c.profileId = :pid AND m.fromUser = 0 AND m.imagePath IS NOT NULL AND m.imagePath != '' ORDER BY m.createdAt DESC LIMIT :limit")
+    fun observeBotMediaMessages(pid: Long, limit: Int = 500): Flow<List<ChatMessageEntity>>
+
+    @Query("UPDATE chat_messages SET imagePath = NULL, imageDescription = NULL WHERE id = :id")
+    suspend fun clearImage(id: String)
+
+    @Query("DELETE FROM chat_messages WHERE id = :id AND TRIM(text) = '' AND sharedPostId IS NULL")
+    suspend fun deleteIfEmpty(id: String)
+
+    @Query("UPDATE chat_messages SET reaction = :reaction WHERE id = :id")
+    suspend fun setReaction(id: String, reaction: String?)
+
+    @Query("DELETE FROM chat_messages WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 
     @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
     suspend fun deleteForChat(chatId: String)

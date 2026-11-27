@@ -12,13 +12,14 @@ import ai.silksocial.app.data.db.Persistence
 import ai.silksocial.app.data.db.PostEntity
 import ai.silksocial.app.data.db.PromotionEntity
 import ai.silksocial.app.data.db.TaskKind
+import ai.silksocial.app.data.settings.AiPurpose
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlin.math.roundToInt
 
 /** Analyzes user posts and delivers their audience over time (views, likes, replies, followers). */
-class PromotionEngine(private val w: World, private val queue: TaskQueue) {
+class PromotionEngine(private val w: World, private val queue: TaskQueue, private val actions: BotActions? = null) {
 
     suspend fun describeImage(postId: String) {
         val post = w.db.posts().get(postId) ?: return
@@ -44,17 +45,19 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
         var virality: Float
         var controversy: Float
         var split: List<Float> = emptyList()
+        val intents = Intents.detect(post.text).toMutableSet()
         try {
             val raw = w.ai.text(
                 "You are an analytics model. Output only JSON.",
                 Prompts.ratePost(post.text, post.imageDescription, options, profile.bio, profile.followers),
-                json = true, maxTokens = 400, temperature = 0.3f,
+                json = true, maxTokens = 220, temperature = 0.3f, purpose = AiPurpose.ANALYSIS,
             )
             val o = JsonExtract.firstObject(raw) ?: throw IllegalStateException("No JSON")
             topics = Topics.sanitize(o.strList("topics"))
             virality = (o.float("virality") ?: 5f).coerceIn(0f, 10f)
             controversy = (o.float("controversy") ?: 3f).coerceIn(0f, 10f)
             split = o.strList("poll_split").mapNotNull { it.replace(',', '.').toFloatOrNull() }
+            intents += Intents.fromKeys(o.strList("asks"))
         } catch (e: Exception) {
             if (attempts < 2) throw e
             topics = Topics.classify(post.text + " " + post.hashtags.replace(',', ' '))
@@ -68,7 +71,10 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
             val normalized = normalizeSplit(split, options.size)
             w.db.polls().update(poll.copy(split = normalized.joinToString(",")))
         }
-        start(post.copy(virality = virality, controversy = controversy, topic = topics.joinToString(",")), profile.followers, poll != null, mentionIdsOf(post))
+        start(
+            post.copy(virality = virality, controversy = controversy, topic = topics.joinToString(",")),
+            profile.followers, poll != null, mentionIdsOf(post), intents,
+        )
     }
 
     private fun normalizeSplit(split: List<Float>, n: Int): List<Float> {
@@ -89,11 +95,11 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
         return counts.mapValues { (it.value.toFloat() / bots.size * 2.5f).coerceAtMost(1f) }
     }
 
-    private suspend fun start(post: PostEntity, followers: Int, hasPoll: Boolean, mentions: List<String>) {
+    private suspend fun start(post: PostEntity, followers: Int, hasPoll: Boolean, mentions: List<String>, intents: Set<Intent> = emptySet()) {
         val s = w.settings
         val topics = post.topic.split(',').filter { it.isNotBlank() }
         val tags = post.hashtags.split(',').filter { it.isNotBlank() }
-        val plan = EngagementPlanner.plan(
+        val base = EngagementPlanner.plan(
             PostSignals(topics, tags, post.virality, post.controversy, post.imagePath != null, hasPoll),
             followers,
             EngagementPlanner.relevance(topics, worldTopicShare(post.profileId)),
@@ -101,6 +107,8 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
             ReachSettings(s.popularity, s.viralChance, s.promotionDurationSec * 1000L, s.maxAiRepliesPerPost),
             w.rnd,
         )
+        // People do what the post asks for: more follows, reposts, likes or replies.
+        val plan = EngagementPlanner.applyIntents(base, intents, s.maxAiRepliesPerPost)
         w.db.promotions().insert(PromotionEntity(
             postId = post.id, profileId = post.profileId, startedAt = System.currentTimeMillis(),
             durationMs = plan.durationMs, curve = plan.curve, targetViews = plan.views, targetLikes = plan.likes,
@@ -108,6 +116,7 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
             targetVotes = plan.votes, aiReplies = plan.aiReplies.coerceAtLeast(mentions.size),
             relevanceTags = topics.joinToString(","), viral = plan.viral,
         ))
+        actions?.onUserPostIntents(post, intents, plan.likes, plan.durationMs)
         if (mentions.isNotEmpty()) {
             queue.enqueue(TaskKind.USER_POST_REPLIES, "upr:${post.id}:m", priority = 70) {
                 put("postId", post.id); put("count", mentions.size)
@@ -184,6 +193,13 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
             if (dVotes > 0) deliverVotes(p.postId, dVotes)
 
             var requested = p.aiRepliesRequested
+            // Self-heal: reply tasks that were dropped (failed too often, cleared on a reset) are requested again
+            // instead of counting as delivered forever, so replies under the user's posts never silently stop.
+            if (requested > 0 && post.authorKind == AuthorKind.USER) {
+                val real = w.db.posts().replyCount(p.postId)
+                val pending = queue.existsPrefix("upr:${p.postId}:") || queue.existsPrefix("thread:${p.postId}:")
+                if (!pending && real < requested && requested - real >= 2) requested = real
+            }
             if (p.aiReplies > requested) {
                 val want = (p.aiReplies * EngagementPlanner.progress(p.curve, now - p.startedAt, (p.durationMs * 0.8).toLong())).roundToInt()
                 val diff = want - requested
@@ -194,6 +210,11 @@ class PromotionEngine(private val w: World, private val queue: TaskQueue) {
                     }
                     if (ok) requested += batch
                 }
+            }
+            if (post.authorKind == AuthorKind.USER && post.replyToId == null && progress >= 0.35 &&
+                (p.targetReposts >= 2 || post.controversy >= 5f) && w.rnd.nextFloat() < 0.30f
+            ) {
+                queue.enqueue(TaskKind.QUOTE_USER_POST, "quote:${p.postId}", priority = 55) { put("postId", p.postId) }
             }
             val done = progress >= 1.0 && requested >= p.aiReplies
             w.db.promotions().update(p.copy(

@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -102,12 +103,41 @@ class EngineFlowTests(unittest.TestCase):
         cpu_probe = {"ok": True, "version": "0.3.36", "gpu": False}
         state = {
             "engine_verified": {"version": "0.3.36", "gpu": "RTX 4070", "gpu_mode": False, "source": "cpu"},
-            "gpu_engine_attempt": {"fingerprint": "RTX 4070|581.15", "result": "failed", "schema": bootstrap.GPU_ATTEMPT_SCHEMA},
+            "gpu_engine_attempt": {"fingerprint": "RTX 4070|581.15", "result": "failed", "schema": bootstrap.GPU_ATTEMPT_SCHEMA, "at": time.time()},
         }
         result, calls, _ = self.run_flow(state, probes=[cpu_probe], selftests=[(True, "ok")], candidates=[cand("0.3.20", "13.0")])
         self.assertEqual(calls["install"], [])
         self.assertTrue(result["ok"])
         self.assertFalse(result["gpu"])
+
+    def test_old_failed_gpu_attempt_is_retried_automatically(self):
+        # A failure from long ago must not pin the server to the CPU forever.
+        cpu_probe = {"ok": True, "version": "0.3.36", "gpu": False}
+        ok_probe = {"ok": True, "version": "0.3.37", "gpu": True}
+        state = {
+            "engine_verified": {"version": "0.3.36", "gpu": "RTX 4070", "gpu_mode": False, "source": "cpu"},
+            "gpu_engine_attempt": {
+                "fingerprint": "RTX 4070|581.15", "result": "failed", "schema": bootstrap.GPU_ATTEMPT_SCHEMA,
+                "at": time.time() - (bootstrap.GPU_RETRY_HOURS + 1) * 3600,
+            },
+        }
+        result, calls, state = self.run_flow(state, probes=[cpu_probe, ok_probe], selftests=[(True, "ok")], candidates=[cand("0.3.37", "12.4")])
+        self.assertEqual(calls["install"], ["0.3.37-12.4"])
+        self.assertTrue(result["gpu"])
+        self.assertEqual(state["gpu_engine_attempt"]["result"], "ok")
+
+    def test_gpu_candidate_without_offload_is_rejected(self):
+        # A wheel that imports but reports no GPU offload must not be accepted as the GPU engine.
+        cpu_probe = {"ok": True, "version": "0.3.36", "gpu": False}
+        no_gpu = {"ok": True, "version": "0.3.37", "gpu": False}
+        good = {"ok": True, "version": "0.3.20", "gpu": True}
+        result, calls, state = self.run_flow(
+            {}, probes=[cpu_probe, no_gpu, good], selftests=[(True, "ok")],
+            candidates=[cand("0.3.37", "12.4"), cand("0.3.20", "13.0")],
+        )
+        self.assertEqual(calls["install"], ["0.3.37-12.4", "0.3.20-13.0"])
+        self.assertTrue(result["gpu"])
+        self.assertEqual(calls["tests"], [True])
 
     def test_driver_update_retries_gpu_engines(self):
         cpu_probe = {"ok": True, "version": "0.3.36", "gpu": False}
@@ -153,6 +183,55 @@ class EngineFlowTests(unittest.TestCase):
         )
         self.assertFalse(result["ok"])
         self.assertNotIn("engine_verified", state)
+
+    def test_windows_vulkan_tried_first_and_avoids_cuda_illegal_instruction(self):
+        cpu_probe = {"ok": True, "version": "0.3.36", "gpu": False}
+        vulkan_probe = {"ok": True, "version": "0.3.37", "gpu": True}
+        vulkan_cand = {"url": "https://example.invalid/v0.3.37-vulkan/llama_cpp_python-0.3.37-py3-none-win_amd64.whl",
+                       "version": "0.3.37", "cuda": "vulkan", "backend": "vulkan", "official": True, "sort": ()}
+        installed = []
+        probes = [cpu_probe, vulkan_probe]
+        with mock.patch.object(bootstrap, "nvidia_info", return_value=GPU), \
+             mock.patch.object(bootstrap, "has_vulkan_windows", return_value=True), \
+             mock.patch.object(bootstrap, "official_vulkan_candidate", return_value=vulkan_cand), \
+             mock.patch.object(bootstrap, "windows_cuda_candidates", return_value=[cand("0.3.37", "12.4")]), \
+             mock.patch.object(bootstrap, "install_windows_candidate", side_effect=lambda c: (installed.append(c["cuda"]), True)[1]), \
+             mock.patch.object(bootstrap, "probe_engine", side_effect=lambda: probes.pop(0) if len(probes) > 1 else probes[0]), \
+             mock.patch.object(bootstrap, "engine_selftest", return_value=(True, "ok")), \
+             mock.patch.object(bootstrap.platform, "system", return_value="Windows"), \
+             mock.patch.object(bootstrap, "say", lambda *a, **k: None):
+            state = {}
+            result = bootstrap.ensure_engine(state, repair=False)
+        self.assertEqual(installed, ["vulkan"])
+        self.assertTrue(result["gpu"])
+        self.assertEqual(state["engine_verified"]["source"], "vulkan-0.3.37")
+
+    def test_download_wheel_isolates_same_filename_across_backends(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_dir = bootstrap.WHEEL_DIR
+            bootstrap.WHEEL_DIR = Path(tmp)
+            try:
+                u1 = "https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.37-cu124/llama_cpp_python-0.3.37-py3-none-win_amd64.whl"
+                u2 = "https://github.com/abetlen/llama-cpp-python/releases/download/v0.3.37-vulkan/llama_cpp_python-0.3.37-py3-none-win_amd64.whl"
+                class FakeResp:
+                    status = 200
+                    headers = {"Content-Length": "4"}
+                    def __init__(self, data): self._data = data; self._pos = 0
+                    def read(self, n=-1):
+                        if self._pos >= len(self._data): return b""
+                        chunk = self._data[self._pos:] if n < 0 else self._data[self._pos:self._pos + n]
+                        self._pos += len(chunk); return chunk
+                    def __enter__(self): return self
+                    def __exit__(self, *a): pass
+                with mock.patch.object(bootstrap.urllib.request, "urlopen", side_effect=lambda req, timeout=60: FakeResp(b"CUDA" if "cu124" in req.full_url else b"VULK")):
+                    p1 = bootstrap.download_wheel(u1)
+                    p2 = bootstrap.download_wheel(u2)
+                self.assertNotEqual(p1, p2)
+                self.assertEqual(p1.read_bytes(), b"CUDA")
+                self.assertEqual(p2.read_bytes(), b"VULK")
+            finally:
+                bootstrap.WHEEL_DIR = orig_dir
 
 
 if __name__ == "__main__":

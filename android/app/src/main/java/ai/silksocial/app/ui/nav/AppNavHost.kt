@@ -3,7 +3,9 @@ package ai.silksocial.app.ui.nav
 import ai.silksocial.app.AppContainer
 import ai.silksocial.app.ui.chats.ChatDetailScreen
 import ai.silksocial.app.ui.compose.ComposeScreen
+import ai.silksocial.app.ui.explore.ExploreScreen
 import ai.silksocial.app.ui.home.MainScreen
+import ai.silksocial.app.ui.home.rememberPostActions
 import ai.silksocial.app.ui.media.ImageViewerScreen
 import ai.silksocial.app.ui.onboarding.CloudSetupScreen
 import ai.silksocial.app.ui.onboarding.CreateProfileScreen
@@ -13,9 +15,11 @@ import ai.silksocial.app.ui.onboarding.ModeSelectScreen
 import ai.silksocial.app.ui.onboarding.ModelPickerScreen
 import ai.silksocial.app.ui.onboarding.SetupDraft
 import ai.silksocial.app.ui.post.PostDetailScreen
+import ai.silksocial.app.ui.profile.BotEditorScreen
 import ai.silksocial.app.ui.profile.BotProfileScreen
 import ai.silksocial.app.ui.profile.EditProfileScreen
 import ai.silksocial.app.ui.profile.ProfileScreen
+import ai.silksocial.app.ui.settings.AiMediaScreen
 import ai.silksocial.app.ui.settings.SavedBotsScreen
 import ai.silksocial.app.ui.settings.SettingsScreen
 import ai.silksocial.app.ui.theme.Palette
@@ -39,6 +43,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 val LocalApp = staticCompositionLocalOf<AppContainer> { error("AppContainer not provided") }
@@ -51,13 +56,16 @@ object Routes {
     const val PROFILE_NEW = "onb/profile?first={first}"
     const val GENESIS = "genesis"
     const val MAIN = "main"
+    const val EXPLORE = "explore?q={q}"
     const val POST = "post/{id}"
-    const val COMPOSE = "compose?replyTo={replyTo}&editId={editId}"
+    const val COMPOSE = "compose?replyTo={replyTo}&editId={editId}&quoteId={quoteId}"
     const val PROFILE = "profile/{id}"
     const val PROFILE_EDIT = "profile/{id}/edit"
     const val BOT = "bot/{id}"
+    const val BOT_EDITOR = "bot_editor?botId={botId}"
     const val SETTINGS = "settings"
     const val SAVED_BOTS = "settings/bots"
+    const val AI_MEDIA = "settings/ai_media"
     const val IMAGE = "image?path={path}"
     const val CHAT = "chat/{id}"
 
@@ -66,17 +74,22 @@ object Routes {
     fun models(kind: String, settings: Boolean) = "onb/models/$kind?settings=$settings"
     fun local(settings: Boolean) = "onb/local?settings=$settings"
     fun profileNew(first: Boolean) = "onb/profile?first=$first"
+    fun explore(q: String = ""): String =
+        if (q.isBlank()) "explore" else "explore?q=" + URLEncoder.encode(q, "UTF-8")
     fun post(id: String) = "post/$id"
-    fun compose(replyTo: String? = null, editId: String? = null): String {
+    fun compose(replyTo: String? = null, editId: String? = null, quoteId: String? = null): String {
         val params = buildList {
             if (replyTo != null) add("replyTo=$replyTo")
             if (editId != null) add("editId=$editId")
+            if (quoteId != null) add("quoteId=$quoteId")
         }
         return if (params.isEmpty()) "compose" else "compose?" + params.joinToString("&")
     }
     fun profile(id: Long) = "profile/$id"
     fun profileEdit(id: Long) = "profile/$id/edit"
     fun bot(id: String) = "bot/$id"
+    fun botEditor(botId: String? = null): String =
+        if (botId.isNullOrBlank()) "bot_editor" else "bot_editor?botId=$botId"
     fun chat(id: String) = "chat/$id"
     fun image(path: String) = "image?path=" + URLEncoder.encode(path, "UTF-8")
 }
@@ -130,6 +143,14 @@ fun AppNavHost(container: AppContainer, openTarget: MutableState<String?>) {
                 }
                 composable(Routes.GENESIS) { GenesisScreen(nav) }
                 composable(Routes.MAIN) { MainScreen(nav, openTarget) }
+                composable(
+                    Routes.EXPLORE,
+                    listOf(navArgument("q") { type = NavType.StringType; nullable = true; defaultValue = "" }),
+                ) {
+                    val rawQ = it.arguments?.getString("q") ?: ""
+                    val decoded = runCatching { URLDecoder.decode(rawQ, "UTF-8") }.getOrDefault(rawQ)
+                    ExploreScreen(nav, actions = rememberPostActions(nav), initialQuery = decoded, showBack = true)
+                }
                 composable(Routes.POST, listOf(navArgument("id") { type = NavType.StringType })) {
                     PostDetailScreen(nav, it.arguments?.getString("id") ?: "")
                 }
@@ -138,9 +159,15 @@ fun AppNavHost(container: AppContainer, openTarget: MutableState<String?>) {
                     listOf(
                         navArgument("replyTo") { type = NavType.StringType; nullable = true; defaultValue = null },
                         navArgument("editId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                        navArgument("quoteId") { type = NavType.StringType; nullable = true; defaultValue = null },
                     ),
                 ) {
-                    ComposeScreen(nav, it.arguments?.getString("replyTo"), it.arguments?.getString("editId"))
+                    ComposeScreen(
+                        nav,
+                        it.arguments?.getString("replyTo"),
+                        it.arguments?.getString("editId"),
+                        it.arguments?.getString("quoteId"),
+                    )
                 }
                 composable(Routes.PROFILE, listOf(navArgument("id") { type = NavType.LongType })) {
                     ProfileScreen(nav, it.arguments?.getLong("id") ?: 0)
@@ -151,8 +178,15 @@ fun AppNavHost(container: AppContainer, openTarget: MutableState<String?>) {
                 composable(Routes.BOT, listOf(navArgument("id") { type = NavType.StringType })) {
                     BotProfileScreen(nav, it.arguments?.getString("id") ?: "")
                 }
+                composable(
+                    Routes.BOT_EDITOR,
+                    listOf(navArgument("botId") { type = NavType.StringType; nullable = true; defaultValue = null }),
+                ) {
+                    BotEditorScreen(nav, it.arguments?.getString("botId"))
+                }
                 composable(Routes.SETTINGS) { SettingsScreen(nav) }
                 composable(Routes.SAVED_BOTS) { SavedBotsScreen(nav) }
+                composable(Routes.AI_MEDIA) { AiMediaScreen(nav) }
                 composable(Routes.IMAGE, listOf(navArgument("path") { type = NavType.StringType; defaultValue = "" })) {
                     ImageViewerScreen(nav, it.arguments?.getString("path") ?: "")
                 }

@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         NotificationEntity::class, InterestEntity::class, PromotionEntity::class, TaskEntity::class,
         ChatEntity::class, ChatMessageEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -84,9 +84,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE bots ADD COLUMN muted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE bots ADD COLUMN customPrompt TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE posts ADD COLUMN quotedPostId TEXT")
+                db.execSQL("ALTER TABLE posts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_posts_quotedPostId ON posts(quotedPostId)")
+                db.execSQL("ALTER TABLE chats ADD COLUMN isGroup INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE chats ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chats ADD COLUMN memberIds TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN senderBotId TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN replyToMsgId TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN sharedPostId TEXT")
+                db.execSQL("ALTER TABLE chat_messages ADD COLUMN reaction TEXT")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "silksocial.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

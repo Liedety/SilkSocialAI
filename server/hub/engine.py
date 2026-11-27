@@ -69,18 +69,28 @@ def _handler_class(name: str):
         return None
 
 
+MTMD_HANDLERS = ("Gemma4ChatHandler", "MTMDChatHandler")
+
+
 def vision_handler_candidates(model_info: Dict[str, Any], projector_info: Dict[str, Any], model_name: str) -> List[str]:
-    """Order chat handler classes by the projector type and architecture found in the GGUF headers."""
+    """Order chat handler classes by the projector type and architecture found in the GGUF headers.
+
+    The generic MTMD handler renders the model's own chat template, so it is always tried before the
+    old Llava 1.5 handler, whose Vicuna "USER: / ASSISTANT:" format makes modern models (Gemma 4,
+    Qwen 3 VL, ...) write the user's turns themselves.
+    """
     ptype = (projector_info.get("projector_type") or "").lower()
     arch = (model_info.get("arch") or "").lower()
     hint = f"{model_name} {model_info.get('name', '')}".lower()
 
     rules = [
+        (lambda: "gemma4" in ptype or arch.startswith("gemma4") or "gemma-4" in hint or "gemma4" in hint,
+         ["Gemma4ChatHandler", "MTMDChatHandler"]),
         (lambda: "qwen2.5vl" in ptype or "qwen25vl" in ptype, ["Qwen25VLChatHandler"]),
-        (lambda: "qwen3vl" in ptype or arch.startswith("qwen3vl"), ["Qwen3VLChatHandler", "Qwen25VLChatHandler"]),
+        (lambda: "qwen3vl" in ptype or arch.startswith("qwen3vl"), ["Qwen3VLChatHandler", "MTMDChatHandler", "Qwen25VLChatHandler"]),
         (lambda: "qwen2vl" in ptype or arch.startswith("qwen2vl"), ["Qwen25VLChatHandler"]),
         (lambda: "resampler" in ptype or arch.startswith("minicpm"), ["MiniCPMv26ChatHandler"]),
-        (lambda: "gemma3" in ptype or arch.startswith("gemma3"), ["Gemma3ChatHandler"]),
+        (lambda: "gemma3" in ptype or arch.startswith("gemma3"), ["Gemma3ChatHandler", "MTMDChatHandler"]),
         (lambda: "moondream" in hint, ["MoondreamChatHandler"]),
         (lambda: "nanollava" in hint or "nano-llava" in hint, ["NanoLlavaChatHandler"]),
         (lambda: "llama-3" in hint and "vision" in hint, ["Llama3VisionAlphaChatHandler"]),
@@ -93,7 +103,9 @@ def vision_handler_candidates(model_info: Dict[str, Any], projector_info: Dict[s
                 ordered.extend(n for n in names if n not in ordered)
         except Exception:
             continue
-    ordered.append("Llava15ChatHandler")
+    for name in ("MTMDChatHandler", "Llava15ChatHandler"):
+        if name not in ordered:
+            ordered.append(name)
     return ordered
 
 
@@ -303,6 +315,15 @@ class Engine:
                 self._report_failure(info, last_error)
                 return
 
+            # The template-based MTMD handler needs the model's chat template; without one, fall back.
+            if chat_handler is not None and type(chat_handler).__name__ in MTMD_HANDLERS:
+                template = (getattr(llama, "metadata", None) or {}).get("tokenizer.chat_template")
+                if not template:
+                    fallback = self._create_handler(info, proj_info, model_name, str(proj_path), skip=MTMD_HANDLERS)
+                    if fallback is not None:
+                        llama.chat_handler = fallback
+                        logger.warning("The model has no chat template; using a fixed vision prompt format instead")
+
             elapsed = round(time.time() - self.load_started, 1)
             with self.state_lock:
                 self.llama = llama
@@ -327,8 +348,10 @@ class Engine:
                 self.loading_step_code = ""
                 self.loading_progress = 0.0
 
-    def _create_handler(self, info, proj_info, model_name, proj_path):
+    def _create_handler(self, info, proj_info, model_name, proj_path, skip=()):
         for class_name in vision_handler_candidates(info, proj_info, model_name):
+            if class_name in skip:
+                continue
             cls = _handler_class(class_name)
             if cls is None:
                 continue
@@ -349,7 +372,12 @@ class Engine:
         return None
 
     def _attempts(self, plan: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Progressively safer configurations tried when the planned one fails."""
+        """Progressively safer configurations tried when the planned one fails.
+
+        With a graphics card the order keeps the model on the GPU as long as possible: first the
+        context shrinks (all layers stay in video memory), then KV/flash settings are simplified,
+        then layers are stepped down. The CPU is only the very last resort.
+        """
         base = dict(
             n_ctx=plan["n_ctx"],
             n_gpu_layers=plan["n_gpu_layers"],
@@ -362,35 +390,37 @@ class Engine:
         n_layer = max(1, int(plan.get("n_layer") or 32))
         start_layers = n_layer if plan["offload"] == "full" else int(plan["layers_gpu"])
 
+        def add(kwargs, offload, kv):
+            key = tuple(sorted((k, v) for k, v in kwargs.items()))
+            if all(tuple(sorted((k, v) for k, v in a[0].items())) != key for a in attempts):
+                attempts.append((kwargs, offload, kv))
+
         if start_layers > 0:
-            # First step down GPU layers while KEEPING Flash Attention + Q8 KV so VRAM decreases monotonically
-            for ratio in (0.80, 0.58):
+            full_ngl = -1 if plan["offload"] == "full" else start_layers
+            # 1. Same layers on the GPU, smaller context (the KV cache is what usually does not fit).
+            for ctx in (8192, 6144, 4096):
+                if ctx < plan["n_ctx"]:
+                    add(dict(base, n_ctx=ctx, n_gpu_layers=full_ngl), plan["offload"], plan["kv_type"])
+            # 2. Same layers, plain f16 KV without flash attention (some Vulkan/older CUDA kernels dislike q8_0 KV).
+            add(dict(base, n_ctx=min(plan["n_ctx"], 8192), n_gpu_layers=full_ngl, flash_attn=False, type_k=None, type_v=None),
+                plan["offload"], "f16")
+            add(dict(base, n_ctx=min(plan["n_ctx"], 4096), n_gpu_layers=full_ngl, flash_attn=False, type_k=None, type_v=None),
+                plan["offload"], "f16")
+            # 3. Fewer layers on the GPU, still accelerated.
+            for ratio in (0.80, 0.58, 0.35):
                 stepped_layers = max(1, int(start_layers * ratio))
                 if stepped_layers < start_layers:
-                    stepped_ctx = max(4096, min(plan["n_ctx"], 8192)) if plan["n_ctx"] > 8192 else plan["n_ctx"]
-                    stepped = dict(base, n_ctx=stepped_ctx, n_gpu_layers=stepped_layers)
-                    attempts.append((stepped, "partial", plan["kv_type"]))
-
-            # Next retry without quantized KV / flash_attn in case an old CUDA/arch kernel dislikes q8_0 KV
-            reduced_layers = max(1, int(start_layers * 0.55))
-            reduced = dict(
-                base,
-                n_ctx=max(2048, min(plan["n_ctx"], 4096)),
-                n_gpu_layers=reduced_layers,
-                flash_attn=False,
-                type_k=None,
-                type_v=None,
-            )
-            attempts.append((reduced, "partial", "f16"))
-
+                    add(dict(base, n_ctx=min(plan["n_ctx"], 4096), n_gpu_layers=stepped_layers, flash_attn=False, type_k=None, type_v=None),
+                        "partial", "f16")
+            # 4. Last resort only: the processor.
             cpu = dict(base, n_ctx=min(plan["n_ctx"], 4096), n_gpu_layers=0, flash_attn=False, type_k=None, type_v=None)
-            attempts.append((cpu, "none", "f16"))
+            add(cpu, "none", "f16")
         else:
             if plan["flash_attn"] or plan["kv_type"] != "f16":
                 plain = dict(base, flash_attn=False, type_k=None, type_v=None)
-                attempts.append((plain, plan["offload"], "f16"))
+                add(plain, plan["offload"], "f16")
             small = dict(base, n_ctx=max(2048, plan["n_ctx"] // 2), flash_attn=False, type_k=None, type_v=None)
-            attempts.append((small, "none", "f16"))
+            add(small, "none", "f16")
         return attempts
 
     def _instantiate(self, model_path: str, plan: Dict[str, Any], chat_handler):

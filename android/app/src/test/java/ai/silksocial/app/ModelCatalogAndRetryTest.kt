@@ -85,7 +85,7 @@ class ModelCatalogAndRetryTest {
         assertEquals(2L, acc2.activeProfileId)
         assertEquals(1, acc2.harshness)
         assertEquals("", acc2.customStyleRules)
-        assertEquals(1, acc2.dmIncomingRate)
+        assertEquals(2, acc2.dmIncomingRate)
         assertEquals("", acc2.customImageSites)
 
         // Customize account 2 and switch back to account 1 -> acc1 settings are restored!
